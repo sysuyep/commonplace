@@ -1,0 +1,447 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import vm from 'node:vm';
+
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+
+import { apply, computeSourceStamp, inject } from '../index.js';
+import { registerPlugin } from '../scripts/register-dsh.mjs';
+
+const execFileAsync = promisify(execFile);
+const PLUGIN_DIR = path.resolve(import.meta.dirname, '..');
+const VENV_PYTHON = path.resolve(PLUGIN_DIR, '..', '.venv', 'bin', 'python');
+
+function createMockCordisCtx() {
+  const routes = new Map();
+  const tools = new Map();
+  const cleanups = [];
+  const ctx = {
+    effect(fn) {
+      const dispose = fn();
+      if (typeof dispose === 'function') cleanups.push(dispose);
+      return dispose;
+    },
+    connection: {
+      fetch: {
+        register(spec) {
+          assert.equal(spec.requestBody, 'buffered');
+          routes.set(spec.path, spec);
+          return () => routes.delete(spec.path);
+        },
+      },
+    },
+    tools: {
+      register(spec) {
+        assert.ok(spec.output && typeof spec.output.render === 'function');
+        tools.set(spec.name, spec);
+        return () => tools.delete(spec.name);
+      },
+    },
+  };
+  return { ctx, routes, tools, cleanups };
+}
+
+test('DSH host plugin apply(), routes, folder switch, standalone HTML, and tool contract', async () => {
+  assert.deepEqual(inject, ['connection', 'tools']);
+  const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-rg-test-'));
+  const vaultDir = path.join(tmpHome, 'sample_vault');
+  await fs.mkdir(path.join(vaultDir, '主题对读'), { recursive: true });
+  await fs.writeFile(
+    path.join(vaultDir, '穷查理宝典.md'),
+    `---\ntitle: 穷查理宝典\nauthor: 彼得·考夫曼 编\n---\n\n# 穷查理宝典\n\n## 全书快速回顾\n\n以理性概率与跨学科思维模型建立长期决策护城河。\n`,
+    'utf8'
+  );
+
+  const { ctx, routes, tools, cleanups } = createMockCordisCtx();
+  try {
+    const ret = await apply(ctx, { home: tmpHome });
+    assert.equal(ret, undefined, 'Cordis apply() must return undefined');
+
+    assert.ok(routes.has('/api/reading-gallery/data'));
+    assert.ok(routes.has('/api/reading-gallery/folder'));
+    assert.ok(routes.has('/api/reading-gallery/remove-book'));
+    assert.ok(routes.has('/api/reading-gallery/restore-book'));
+    assert.ok(routes.has('/api/reading-gallery/standalone.html'));
+    assert.ok(tools.has('reading_gallery'));
+
+    // 1. Cross-site header rejected
+    const csrfResp = await routes.get('/api/reading-gallery/data').fetch(
+      new Request('http://localhost/api/reading-gallery/data', {
+        method: 'GET',
+        headers: { 'sec-fetch-site': 'cross-site' },
+      })
+    );
+    assert.equal(csrfResp.status, 403);
+
+    // 2. Default demo load (5 books, 2 topics with 4-node lineage, 3 counter books)
+    const getResp = await routes.get('/api/reading-gallery/data').fetch(
+      new Request('http://localhost/api/reading-gallery/data', { method: 'GET' })
+    );
+    assert.equal(getResp.status, 200);
+    const getBody = await getResp.json();
+    assert.equal(getBody.ok, true);
+    assert.equal(getBody.data.books.length, 5);
+    assert.equal(getBody.data.comparisons.length, 2);
+    assert.equal(getBody.data.comparisons[0].lineage.length, 4);
+    assert.equal(getBody.data.extended_books.length, 3);
+
+    // 3. Invalid folder rejected with 400
+    const badFolderResp = await routes.get('/api/reading-gallery/folder').fetch(
+      new Request('http://localhost/api/reading-gallery/folder', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ vault_dir: path.join(tmpHome, 'does-not-exist') }),
+      })
+    );
+    assert.equal(badFolderResp.status, 400);
+
+    // 4. Switch to valid vault folder
+    const switchResp = await routes.get('/api/reading-gallery/folder').fetch(
+      new Request('http://localhost/api/reading-gallery/folder', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ vault_dir: vaultDir }),
+      })
+    );
+    assert.equal(switchResp.status, 200);
+    const swBody = await switchResp.json();
+    assert.equal(swBody.data.source_mode, 'vault');
+    assert.equal(swBody.data.books.length, 1);
+    assert.equal(swBody.data.books[0].title, '穷查理宝典');
+
+    // 5. Standalone HTML route
+    const htmlResp = await routes.get('/api/reading-gallery/standalone.html').fetch(
+      new Request('http://localhost/api/reading-gallery/standalone.html', { method: 'GET' })
+    );
+    assert.equal(htmlResp.status, 200);
+    const html = await htmlResp.text();
+    assert.ok(html.includes('主题阅读'));
+    assert.ok(html.includes('思想脉络'));
+    assert.ok(html.includes('思辨书单'));
+
+    // 6. Native DSH tool execution
+    const tool = tools.get('reading_gallery');
+    const summary = await tool.execute({ action: 'get_gallery' }, {});
+    assert.equal(summary.book_count, 1);
+
+    const outHtmlPath = path.join(tmpHome, 'exported.html');
+    const built = await tool.execute(
+      { action: 'build_standalone_html', output_path: outHtmlPath },
+      {}
+    );
+    assert.equal(built.book_count, 1);
+    assert.ok((await fs.readFile(outHtmlPath, 'utf8')).includes('穷查理宝典'));
+
+    // 7. Reset back to demo via tool
+    const resetRes = await tool.execute({ action: 'set_folder', vault_dir: '' }, {});
+    assert.equal(resetRes.book_count, 5);
+  } finally {
+    for (const dispose of cleanups) dispose();
+    await fs.rm(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('DSH client.js bundle registers sidebar and main slots cleanly', async () => {
+  const clientCode = await fs.readFile(path.join(PLUGIN_DIR, 'client.js'), 'utf8');
+  let loaded = null;
+  const sandbox = {
+    window: {
+      __ModuleLoader__: {
+        load(spec) {
+          loaded = spec;
+        },
+      },
+    },
+  };
+  vm.runInNewContext(clientCode, sandbox, { filename: 'client.js' });
+  assert.ok(loaded && loaded.id === 'dsh-reading-gallery');
+
+  const fakeReact = {
+    createElement: (...args) => args,
+    Fragment: Symbol('Fragment'),
+    useCallback: (f) => f,
+    useEffect: () => {},
+    useMemo: (f) => f(),
+    useRef: () => ({ current: null }),
+    useState: (v) => [v, () => {}],
+  };
+  const plugin = loaded.factory((spec) => {
+    if (spec === 'react') return fakeReact;
+    throw new Error(`unexpected require: ${spec}`);
+  });
+
+  const registeredSlots = [];
+  const mockClientCtx = {
+    effect: (fn) => fn(),
+    locale: {
+      register: () => () => {},
+      bind: () => (k) => k,
+    },
+    slots: {
+      inject: (_name, fn) => fn(),
+      register: (meta, comp) => {
+        registeredSlots.push({ meta, comp });
+        return () => {};
+      },
+    },
+  };
+  plugin.apply(mockClientCtx);
+  const mainSlot = registeredSlots.find((s) => s.meta.name === 'main');
+  const sidebarSlot = registeredSlots.find((s) => s.meta.name === 'sidebar.panellist');
+  assert.ok(mainSlot && mainSlot.meta.key === 'reading-gallery');
+  assert.ok(sidebarSlot && sidebarSlot.meta.id === 'reading-gallery');
+  assert.equal(sidebarSlot.meta.label(), '书斋');
+});
+
+test('register-dsh.mjs safely registers and uninstalls on an isolated profile', async () => {
+  const tmpProfile = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-profile-test-'));
+  try {
+    await fs.writeFile(
+      path.join(tmpProfile, 'package.json'),
+      JSON.stringify(
+        {
+          name: 'dsh-profile-test',
+          private: true,
+          dependencies: {},
+          dsh: { profile: { bundles: ['@deepseek-ai/dsh-base'] } },
+        },
+        null,
+        2
+      )
+    );
+    const before = await registerPlugin('--check', tmpProfile);
+    assert.equal(before.status, '可注册');
+
+    const applied = await registerPlugin('--apply', tmpProfile);
+    assert.equal(applied.changed, true);
+
+    const after = await registerPlugin('--check', tmpProfile);
+    assert.equal(after.status, '已注册');
+    assert.equal(after.bundleCount, 1);
+    assert.equal(after.symlinkMatched, true);
+
+    const removed = await registerPlugin('--uninstall', tmpProfile);
+    assert.equal(removed.changed, true);
+    const finalState = await registerPlugin('--check', tmpProfile);
+    assert.equal(finalState.status, '可注册');
+  } finally {
+    await fs.rm(tmpProfile, { recursive: true, force: true });
+  }
+});
+
+async function seedIsolatedLibraryDb(tmpHome, booksSpec) {
+  const pyCode = `
+import json, sys
+from pathlib import Path
+sys.path.insert(0, ${JSON.stringify(path.resolve(PLUGIN_DIR, '..', 'src'))})
+from reading_synthesis.config import get_app_paths
+from reading_synthesis.storage import Database, LibraryRepository
+paths = get_app_paths(sys.argv[1], demo=False)
+repo = LibraryRepository(Database(paths.db_file))
+for spec in json.loads(sys.argv[2]):
+    bid, _ = repo.upsert_book({
+        "id": spec["id"],
+        "title": spec["title"],
+        "title_clean": spec["title"],
+        "author": spec.get("author", "测试作者"),
+        "external_book_id": spec.get("external_id", spec["id"]),
+        "themes": spec.get("themes", []),
+    })
+    repo.upsert_evidence_batch(bid, [{
+        "source_uid": f"u_{bid}",
+        "chapter_title": "第一章",
+        "quote_text": spec.get("quote", "一条用于验证同步的划线。"),
+        "created_at": spec.get("created_at", "2026-05-10T00:00:00+00:00"),
+        "fingerprint": f"fp_{bid}",
+    }])
+`;
+  await execFileAsync(VENV_PYTHON, ['-c', pyCode, tmpHome, JSON.stringify(booksSpec)]);
+}
+
+async function countBooksInIsolatedDb(tmpHome) {
+  const pyCode = `
+import sys
+sys.path.insert(0, ${JSON.stringify(path.resolve(PLUGIN_DIR, '..', 'src'))})
+from reading_synthesis.config import get_app_paths
+from reading_synthesis.storage import Database, LibraryRepository
+paths = get_app_paths(sys.argv[1], demo=False)
+repo = LibraryRepository(Database(paths.db_file))
+print(len(repo.list_books()))
+`;
+  const { stdout } = await execFileAsync(VENV_PYTHON, ['-c', pyCode, tmpHome]);
+  return Number(stdout.trim());
+}
+
+test('DSH remove-book and restore-book work in both library mode and vault mode', async () => {
+  const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-rg-rm-'));
+  const vaultDir = path.join(tmpHome, 'vault_notes');
+  await fs.mkdir(vaultDir, { recursive: true });
+  const bookAMd = path.join(vaultDir, '塞氏企业.md');
+  const bookBMd = path.join(vaultDir, '穷查理宝典.md');
+  const bookAContent = `---\ntitle: 塞氏企业\nauthor: 里卡多·塞姆勒\nfinishedAt: 2025-05-01\n主题: [组织管理]\n---\n\n# 塞氏企业\n\n## 全书回顾\n\n财务透明与基层自治。\n`;
+  await fs.writeFile(bookAMd, bookAContent, 'utf8');
+  await fs.writeFile(
+    bookBMd,
+    `---\ntitle: 穷查理宝典\nauthor: 彼得·考夫曼\nfinishedAt: 2026-03-10\n主题: [投资思维]\n---\n\n# 穷查理宝典\n\n## 全书回顾\n\n跨学科思维模型。\n`,
+    'utf8'
+  );
+
+  await seedIsolatedLibraryDb(tmpHome, [
+    { id: 'lib_b1', external_id: 'wr_001', title: '保留书目', themes: ['投资思维'] },
+    { id: 'lib_b2', external_id: 'wr_002', title: '待移出书目', themes: ['组织管理'] },
+  ]);
+
+  const { ctx, routes, tools, cleanups } = createMockCordisCtx();
+  try {
+    await apply(ctx, { home: tmpHome });
+    const getRoute = routes.get('/api/reading-gallery/data');
+    const removeRoute = routes.get('/api/reading-gallery/remove-book');
+    const restoreRoute = routes.get('/api/reading-gallery/restore-book');
+    const folderRoute = routes.get('/api/reading-gallery/folder');
+    const tool = tools.get('reading_gallery');
+
+    // 1. Library mode: remove deletes from SQLite and records ignored_books
+    const initial = await (await getRoute.fetch(new Request('http://localhost/api/reading-gallery/data'))).json();
+    assert.equal(initial.data.demo_mode, false);
+    assert.equal(initial.data.books.length, 2);
+
+    const remResp = await removeRoute.fetch(
+      new Request('http://localhost/api/reading-gallery/remove-book', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ book_id: 'lib_b2' }),
+      })
+    );
+    assert.equal(remResp.status, 200);
+    const remBody = await remResp.json();
+    assert.equal(remBody.ok, true);
+    assert.equal(remBody.data.removed.deleted_from_db, true);
+    assert.equal(remBody.data.books.length, 1);
+    assert.equal(remBody.data.books[0].id, 'lib_b1');
+    assert.ok(remBody.data.ignored_books.external_ids.includes('wr_002'));
+    assert.ok(remBody.data.ignored_books.titles.includes('待移出书目'));
+    assert.equal(await countBooksInIsolatedDb(tmpHome), 1);
+
+    const resResp = await restoreRoute.fetch(
+      new Request('http://localhost/api/reading-gallery/restore-book', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ title: '待移出书目' }),
+      })
+    );
+    assert.equal(resResp.status, 200);
+    const resBody = await resResp.json();
+    assert.deepEqual(resBody.data.ignored_books.external_ids, []);
+    assert.deepEqual(resBody.data.ignored_books.titles, []);
+
+    // 2. Vault mode: remove only hides in ignored_books and NEVER deletes the .md file
+    const sw = await (
+      await folderRoute.fetch(
+        new Request('http://localhost/api/reading-gallery/folder', {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ vault_dir: vaultDir }),
+        })
+      )
+    ).json();
+    assert.equal(sw.data.books.length, 2);
+    const semco = sw.data.books.find((b) => b.title === '塞氏企业');
+    assert.ok(semco);
+
+    const toolRem = await tool.execute({ action: 'remove_book', book_id: semco.id }, {});
+    assert.equal(toolRem.source_mode, 'vault');
+    assert.equal(toolRem.removed.deleted_from_db, false);
+    assert.equal(toolRem.book_count, 1);
+    assert.ok(toolRem.ignored_books.titles.includes('塞氏企业'));
+    // Original Obsidian markdown file must still exist untouched
+    assert.equal(await fs.readFile(bookAMd, 'utf8'), bookAContent);
+
+    const toolRestore = await tool.execute({ action: 'restore_book', title: '塞氏企业' }, {});
+    assert.equal(toolRestore.book_count, 2);
+    assert.deepEqual(toolRestore.ignored_books.titles, []);
+  } finally {
+    for (const dispose of cleanups) dispose();
+    await fs.rm(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('DSH automatic cache invalidation reloads fresh data on vault and DB changes without ?refresh=1', async () => {
+  const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-rg-cache-'));
+  const vaultDir = path.join(tmpHome, 'live_vault');
+  await fs.mkdir(vaultDir, { recursive: true });
+  await fs.writeFile(
+    path.join(vaultDir, '第一本书.md'),
+    `---\ntitle: 第一本书\nauthor: 作者一\n---\n\n# 第一本书\n\n## 全书回顾\n\n初始笔记。\n`,
+    'utf8'
+  );
+
+  const { ctx, routes, cleanups } = createMockCordisCtx();
+  try {
+    await apply(ctx, { home: tmpHome });
+    const getRoute = routes.get('/api/reading-gallery/data');
+    const folderRoute = routes.get('/api/reading-gallery/folder');
+
+    // A. Vault mode auto-invalidation without ?refresh=1
+    await folderRoute.fetch(
+      new Request('http://localhost/api/reading-gallery/folder', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ vault_dir: vaultDir }),
+      })
+    );
+
+    const first = await (await getRoute.fetch(new Request('http://localhost/api/reading-gallery/data'))).json();
+    assert.equal(first.data.books.length, 1);
+    const stamp1 = await computeSourceStamp(tmpHome);
+
+    // Externally add a new .md file to the vault
+    const secondMd = path.join(vaultDir, '第二本书.md');
+    await fs.writeFile(
+      secondMd,
+      `---\ntitle: 第二本书\nauthor: 作者二\n---\n\n# 第二本书\n\n## 原文索引\n\n### 第一章\n\n> 这是新增的第一条划线。\n`,
+      'utf8'
+    );
+    const stamp2 = await computeSourceStamp(tmpHome);
+    assert.notEqual(stamp1, stamp2);
+
+    // Call GET /data WITHOUT ?refresh=1 -> automatically picks up the new note!
+    const second = await (await getRoute.fetch(new Request('http://localhost/api/reading-gallery/data'))).json();
+    assert.equal(second.data.books.length, 2);
+    const b2Before = second.data.books.find((b) => b.title === '第二本书');
+    assert.equal(b2Before.highlight_count, 1);
+
+    // Edit the existing .md file to append a second highlight -> auto-invalidates again!
+    await fs.appendFile(secondMd, `\n> 这是追加的第二条划线内容。\n`, 'utf8');
+    const third = await (await getRoute.fetch(new Request('http://localhost/api/reading-gallery/data'))).json();
+    const b2After = third.data.books.find((b) => b.title === '第二本书');
+    assert.equal(b2After.highlight_count, 2);
+
+    // B. Library mode auto-invalidation when SQLite DB changes externally without ?refresh=1
+    await folderRoute.fetch(
+      new Request('http://localhost/api/reading-gallery/folder', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ vault_dir: '' }),
+      })
+    );
+    await seedIsolatedLibraryDb(tmpHome, [{ id: 'auto_1', title: '数据库首书' }]);
+    const dbLoad1 = await (await getRoute.fetch(new Request('http://localhost/api/reading-gallery/data'))).json();
+    assert.equal(dbLoad1.data.demo_mode, false);
+    assert.equal(dbLoad1.data.books.length, 1);
+
+    const dbStamp1 = await computeSourceStamp(tmpHome);
+    await seedIsolatedLibraryDb(tmpHome, [{ id: 'auto_2', title: '数据库新增第二书' }]);
+    const dbStamp2 = await computeSourceStamp(tmpHome);
+    assert.notEqual(dbStamp1, dbStamp2);
+
+    const dbLoad2 = await (await getRoute.fetch(new Request('http://localhost/api/reading-gallery/data'))).json();
+    assert.equal(dbLoad2.data.books.length, 2);
+  } finally {
+    for (const dispose of cleanups) dispose();
+    await fs.rm(tmpHome, { recursive: true, force: true });
+  }
+});

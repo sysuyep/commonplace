@@ -1,148 +1,73 @@
 ---
 name: reading-synthesis
-description: 深度阅读与读书笔记工作流。用于从微信读书划线、个人想法、本地或 Google Drive 上的 EPUB/PDF/AZW3 电子书中恢复上下文，识别和对齐不同版本，建立低 Token 的本地索引，以跨章节思考主线回顾原书，与用户共同选择延展研究方向，再生成阶段性综合、跨书图谱和 Obsidian 单书主文档。用户说“整理这本书”“同步笔记”“结合原书分析划线”“读厚读薄”“导入电子书”“对齐旧版/新版”或提供电子书文件、路径、云盘链接时使用。
+description: >-
+  深度阅读、多平台划线同步、成人对等深谈、跨书主题阅读、思辨书单与个人阅读馆工作流。
+  支持微信读书（接口增量同步或复制文本）、Kindle、得到图书、Apple Books、Readwise 等平台导入，
+  以全文优先策略恢复完整上下文并按跨章节主线沉淀通用单书笔记，按主题标签聚合多书思想脉络，
+  支持导出至 Obsidian、Notion、flomo、印象笔记、Word 与离线阅读馆 HTML。
+  当用户说“整理这本书”“深读/剖析某本书”“同步读书笔记”“聊聊书里的某个问题”“做主题阅读”
+  “多书对照/圆桌”“生成思辨书单”“查看或更新阅读馆”“移出不需要的书”或提供电子书与划线文件时使用。
+  仅查询书目简介或零散百科问答无需启动本流程。
 ---
 
-# 深度阅读整理
+# Reading Synthesis 2.0
+
+将散落在多平台的阅读划线与想法，转化为结合原书上下文的对等深谈、结构化单书主文档、跨书主题阅读与个人阅读馆。
 
 ## 核心原则
 
-把流程分成四步：**读回去 -> 定方向 -> 读厚 -> 读薄**。不要从划线直接跳到最终观点，也不要按一条划线生成一张卡片。
+1. **意图驱动，按需直达**：直接响应用户当次自然语言诉求（查书、同步、整书剖析、单点问答、主题阅读、移出书目或导出阅读馆），不强行套用固定步骤表，也不呈现人为模式菜单。
+2. **整书剖析坚持全文优先**：做全书深度整理时，先拉齐全部划线与个人想法，立即依据可靠 ISBN 与书目元数据生成用户已配置的检索入口并确认全文来源，基于完整上下文再提炼议题；仅在用户明确选择暂不提供全文时降级为受限基础稿，并如实标注语境边界。
+3. **思考层与沉淀层分离**：原始划线库、电子书缓存、索引、多轮深谈与暂存问题留在 `~/.reading-synthesis/`；外部笔记工具中仅保留清晰的两层文档——单书主文档（`阅读/<书名>.md`）与跨书主题阅读文档（`阅读/主题阅读/<主题名>.md`）。
+4. **成人对等深谈**：恢复语境并提出初步理解与候选议题后，直接向用户核对并按其意愿调整方向；不设字数、问数或轮次硬上限，通过强反方立论、具体语境检验与跨书对撞推进思考，依据对话信号自然收束。
+5. **原文与论述严格分离**：引用块只放逐字原文并置于论述之前；解释、上下文恢复与用户判断融入连续书面语，禁止会议记录式标签；更新已有文档时只替换受管标记区，永不覆盖 `## 我的补充`。
 
-- 以一本书的单一主文档作为阅读入口。
-- 先恢复书本内容和章节语境，再引入外部研究。
-- 章节只负责定位证据，不默认承担正文结构；正文优先由跨章节成立的思考主线组织。
-- 把划线视为证据，不把颜色、位置、时间等机器字段展示给用户。
-- 不凭一句划线断言用户是认同、质疑还是想深挖；根据明确批注和跨章节聚类提出候选方向，让用户确认。
-- 引用框只放逐字原文。解释、压缩和推断放在引用框外。
-- 图谱节点只在能够脱离原书、连接多个独立材料并产生真实关系时创建。
+## 首次使用检查
 
-## 总流程
+执行任务前静默检查 `~/.reading-synthesis/config.json`。若文件缺失，或阅读来源、书源与笔记目标均未配置，先读取 [references/onboarding.md](references/onboarding.md) 一次完成引导配置；已配置时静默跳过，仅在用户要求修改设置时再次进入。
 
-1. **取得微信读书材料。** 用户要求处理微信读书笔记时，调用 `$weread-skills`。先用 `/store/search` 确定 bookId，再调用 `/book/info` 取得 ISBN、书名、作者、译者、出版社和出版时间；同时取得目录、阅读进度、全部个人划线和个人想法。单本内容必须同时包含 `/book/bookmarklist` 与完整分页后的 `/review/list/mine`。
-2. **计算增量。** 运行 `scripts/sync_evidence.py`，将本次全量结果与本地状态按稳定 ID 比较，得到新增、修改、删除和受影响章节，同时生成按章节折叠的逐字原文索引。
-3. **从微信读书 ISBN 生成图书入口。** 将 `/book/info` 回包保存为书籍信息 JSON，运行 `scripts/build_book_links.py --book-json`。只使用微信读书明确返回的 ISBN；缺失时先说明无法生成链接，不得等取得电子书后再把电子书 ISBN 当成这一步的来源。仅展示 `config/book-link-providers.json` 中已启用的用户自定义网站；默认配置为空，不访问网站、不验证收录情况，也不自动下载。
-4. **进入全文准备关口。** 在解析和总结前，一次性展示微信读书书目信息与已生成的入口，并确认用户通过哪条路径提供可读取全文：A. 已有 EPUB/AZW3/PDF，直接附加或提供本地/Google Drive 路径；B. 暂无电子书，用户可通过配置链接自行寻找，取得后再提供文件；C. 只有纸质书，可提供扫描页并在同意后 OCR；D. 暂不提供全文，仅按目录、划线和个人想法生成受限基础稿。具体措辞遵循 `references/file-intake.md`。
-5. **检查与提取。** 运行 `scripts/book_ingest.py`。原文件保持只读；解析结果进入缓存。遇到 DRM、损坏、扫描质量过低或缺少 AZW3 依赖时暂停并说明。
-6. **版本对齐。** 有微信读书划线时运行 `scripts/align_weread.py`。仅在多版本、低匹配率、译者/目录明显不同或存在新版新增内容时请求用户确认。具体规则见 `references/edition-alignment.md`。
-7. **按需取上下文。** 运行 `scripts/build_context.py`，只取划线前后必要段落。不要把整本书反复放入模型上下文。
-8. **生成基础稿。** 先从整体视角写“全书/当前阅读快速回顾”，说明主题、核心观点、方法与论证，不按章节复述。随后增加“划线地图”，用少量跨章节问题梳理划线集中关注的内容，并明确这只是系统归纳，不等于用户已经赞同。再进入“重点内容与思考”：每条按序号排列，先放默认展开的“原文｜章节”，随后用连续、自然的论述解释原文、恢复上下文、融入用户观点并继续分析。不要使用“书中在说”“你的思考”“AI 分析”等对话记录式标签，也不要把用户观点放进引用框后便停止推理。章节名称只作为证据定位。不要在这一阶段大规模外部扩展。
-9. **生成延展地图并暂停。** 根据重复划线、明确批注、书内张力和跨书联系，提出 3-6 个可研究方向。让用户选择、删除或补充。除非用户明确要求全自动，否则不要直接完成所有分支。
-10. **读厚。** 围绕选定问题研究思想源流、同题方法、企业/历史案例、实证研究、反例和适用边界；只保留能改变含义、机制、证据、边界或替代方案的材料。
-11. **阶段性综合并写入 Obsidian。** 将结果整合回单书主文档，直接写清当前成立的判断，不在可见正文里解释“读薄”动作。保留章节证据和研究来源，符合晋升条件的关系再创建图谱节点。遵循 `references/reading-workflow.md`。
+## 按意图分发
 
-## 微信读书凭证
+| 用户意图 | 执行动作 | 按需读取参考文档 |
+|---|---|---|
+| 首次使用 / 修改平台、书源或笔记目录 | 检查并更新 `~/.reading-synthesis/config.json` 与 `providers.json` | [references/onboarding.md](references/onboarding.md) |
+| 浏览、搜索或同步微信读书 / 多平台划线 | 微信读书走 `$weread-skills` 或粘贴文本；其他平台调 `import_reading_notes` 或 CLI；同步时自动清洗书名并联网补全缺失的两行客观书目简介 | [references/platform-import-guides.md](references/platform-import-guides.md) |
+| 深入剖析整本书（全流程） | 全量拉取划线 → 生成检索入口并确认全文 → 建索引对齐 → 对等深谈 → 写单书笔记与导出 | 依次按需读 [file-intake.md](references/file-intake.md)、[discussion-protocol.md](references/discussion-protocol.md)、[reading-workflow.md](references/reading-workflow.md) |
+| 只讨论某本书的 1–2 个具体问题 | 定位该书已有上下文（有本地索引时用 `search_book.py` 查相关段落），直接开聊 | [references/discussion-protocol.md](references/discussion-protocol.md) |
+| 导入本地/云盘电子书、排查版本或质量问题 | 执行 `book_ingest.py` 与 `align_weread.py`，按阈值决定直接采用或请用户确认 | [file-intake.md](references/file-intake.md)、[edition-alignment.md](references/edition-alignment.md)、[quality-checks.md](references/quality-checks.md) |
+| 跨书主题阅读 / 多书圆桌 / 思辨书单 / 阶段复盘 | 按 YAML `主题` 标签或选定书目聚合证据，梳理思想脉络、多书核心主张、核心分歧与思辨书单 | [references/thematic-reading.md](references/thematic-reading.md) |
+| 移出书架 / 隐藏书目 / 恢复已隐藏书目 | 写入或移出 `ignored_books`（书库模式同步删库，Vault 模式保留原 `.md` 文件） | [references/platform-import-guides.md](references/platform-import-guides.md) |
+| 查看或更新个人阅读馆 / 多端导出 | 调用 `build_reading_gallery`、`export_reading_artifacts`、CLI 或 DSH `reading_gallery` | 写作格式详见 [references/reading-workflow.md](references/reading-workflow.md) |
 
-优先读取环境变量 `WEREAD_API_KEY`。只有用户已授权使用凭证管理器时，才从其指定的服务读取密钥；安装本 Skill 不代表授权访问 Keychain。缺少凭证时按照 weread-skills 的说明完成配置。不要打印、写入日志或提交密钥。
+## 整书剖析的全文优先顺序
 
-## 文件与缓存
+开展整本书深度剖析时，严格遵循以下顺序，避免在缺少上下文时草率总结：
 
-首次使用时确定阅读工作目录和 Obsidian Vault；后续复用已确认位置。下列路径是结构示意：
+1. **全量采集划线与想法**：拉取目标书目的全部个人划线与批注（微信读书须同时获取 `/book/bookmarklist` 与完整分页后的 `/review/list/mine`），严禁静默截断。
+2. **生成检索入口并一次性确认全文**：优先使用平台明确返回的 ISBN 与元数据，调用 `resolve_book_sources` 或 `scripts/build_book_links.py --book-json` 展示用户配置的网站入口，并检索本地电子书库；若尚未取得全文，按 [references/file-intake.md](references/file-intake.md) 的 A/B/C/D 格式一次性确认全文来源。
+3. **对齐并恢复全量上下文**：取得电子书后运行 `book_ingest.py`、`align_weread.py` 与 `build_context.py`，为全部划线提取前后段落并生成低体积上下文包，随后据此归纳初步理解与候选议题。
+4. **仅在用户明示时降级**：只有用户明确选择 D（暂不提供全文）时，才按目录、全部划线与个人想法继续，并在开场和笔记页头诚实写明语境边界。
 
-```text
-<阅读工作目录>/
-├── 电子书库/作者/书名/版本/原始文件
-├── .book-cache/<sha256-prefix>/manifest.json
-├── .book-cache/<sha256-prefix>/paragraphs.jsonl
-├── .book-cache/<sha256-prefix>/index.sqlite
-└── .reading-synthesis/<bookId>/state.json
+## 核心工具与运行入口
 
-<Obsidian Vault>/
-└── 阅读/<书名>.md
-```
+本地数据库、命令行、MCP 服务、独立脚本与阅读馆共享 `~/.reading-synthesis/`（含 `config.json`、`providers.json`、`library.db`、`cache/`、`exports/`）。
 
-不要把电子书原文件放进 Obsidian Vault。不要修改用户原文件。下载云盘文件时先放入临时目录，确认版本后再决定是否复制到电子书库。
+- **MCP 服务（`reading-synthesis mcp`）**：
+  - 书库与输入：`list_books`、`import_reading_notes`、`resolve_book_sources`、`prepare_book_context`
+  - 沉淀与跨书：`save_book_synthesis`、`query_cross_book_links`、`prepare_roundtable_evidence`、`generate_annual_checkup`
+  - 导出与阅读馆：`export_reading_artifacts`（`obsidian` / `notion` / `flomo` / `evernote_enex` / `docx` / `html_report`）、`build_reading_gallery`
+- **命令行（`reading-synthesis`）**：`serve`、`gallery`、`import`、`resolve`、`roundtable`、`checkup`、`export`、`mcp`（演示模式加 `--demo`）。
+- **DeepSeek Harness 插件（`reading_gallery`）**：支持 `get_gallery`、`set_folder`、`build_standalone_html`、`remove_book` 与 `restore_book` 动作；监听配置、数据库与笔记目录变化并自动刷新缓存。
+- **零依赖独立脚本（`${SKILL_DIR}/scripts/`）**：`book_ingest.py`、`align_weread.py`、`sync_evidence.py`、`build_context.py`、`search_book.py`、`build_book_links.py`。调用时以本 `SKILL.md` 所在目录作为 `SKILL_DIR`，使用绝对路径执行。
+- **微信读书凭证**：配合 `$weread-skills` 调用接口时，优先读取环境变量 `WEREAD_API_KEY`，缺失时读取本地配置或系统钥匙串；严禁打印、写入日志或提交任何密钥。
 
-## 脚本
+## 参考文档索引（按需读取）
 
-执行前将 `SKILL_DIR` 视为本 `SKILL.md` 所在目录；无论当前工作目录在哪里，都使用脚本的绝对路径。
-
-### 导入并建立索引
-
-```bash
-python3 "${SKILL_DIR}/scripts/book_ingest.py" /absolute/path/book.epub \
-  --cache-root /absolute/path/.book-cache \
-  --library-root /absolute/path/电子书库 \
-  --copy-original
-```
-
-支持 EPUB、文字版 PDF，以及安装 Calibre 后的 AZW3。脚本输出 `manifest.json`、`paragraphs.jsonl` 和 SQLite 索引。
-
-### 与微信读书对齐
-
-```bash
-python3 "${SKILL_DIR}/scripts/align_weread.py" \
-  --manifest /path/manifest.json \
-  --paragraphs /path/paragraphs.jsonl \
-  --bookmarks /path/weread_bookmarklist.json \
-  --out /path/alignment.json
-```
-
-### 增量同步证据
-
-```bash
-python3 "${SKILL_DIR}/scripts/sync_evidence.py" \
-  --bookmarks /path/weread_bookmarklist.json \
-  --reviews /path/weread_reviews_complete.json \
-  --state /path/.reading-synthesis/<bookId>/state.json \
-  --changes /path/.reading-synthesis/<bookId>/changes.json \
-  --markdown-out /path/.reading-synthesis/<bookId>/evidence.md
-```
-
-### 生成低 Token 上下文包
-
-```bash
-python3 "${SKILL_DIR}/scripts/build_context.py" \
-  --paragraphs /path/paragraphs.jsonl \
-  --alignment /path/alignment.json \
-  --before 2 --after 3 \
-  --out /path/context.md
-```
-
-### 按问题检索全书
-
-```bash
-python3 "${SKILL_DIR}/scripts/search_book.py" \
-  --index /path/index.sqlite \
-  --query "要检索的问题或原句" \
-  --limit 8 --context 1
-```
-
-### 生成用户配置的图书链接
-
-目标网站配置在 `config/book-link-providers.json`。默认槽位为空且禁用；以后填入 `name`、`url_template` 并将 `enabled` 改为 `true` 即可。模板支持 `{isbn}`、`{isbn10}`、`{isbn13}`、`{title}`、`{author}`、`{publisher}`，脚本会校验 ISBN 并做 URL 编码。
-
-正常流程必须使用微信读书 `/book/info` 保存结果：
-
-```bash
-python3 "${SKILL_DIR}/scripts/build_book_links.py" \
-  --book-json /path/weread_book_info.json \
-  --format markdown
-```
-
-`--manifest` 只用于诊断已有缓存中的元数据，不是全文准备流程的 ISBN 来源。修改配置后先运行：
-
-```bash
-python3 "${SKILL_DIR}/scripts/build_book_links.py" --check-config
-```
-
-## 分支规则
-
-- 只有微信读书笔记、没有电子书：必须先经过全文准备关口。用户明确选择受限基础稿后，才输出基于目录、划线和个人想法的内容，并明确证据边界。
-- 电子书与微信读书版本高度匹配：直接继续，不重复确认。
-- 电子书是旧版但主体匹配：将其标为“主体语料”，隔离新版缺失部分。
-- 不同译者或匹配率低：仅使用可靠匹配段落，向用户展示简短版本报告并确认。
-- 扫描 PDF 无可靠文字层：请求更好的 PDF/EPUB，或在用户同意后走 OCR；不要把乱码当正文。
-- Google Drive 权限不足：请求用户授权连接器访问具体文件，不要求公开分享。
-- 电子书受 DRM 保护：停止处理，请求用户提供可合法读取的无 DRM 文件；不要绕过 DRM。
-
-## 渐进更新
-
-微信读书接口可以拉全量，本地脚本负责渐进处理。新增划线时只重新处理新增或变化的证据、受影响的章节和思想主线。章节结束、阅读进度跨越重要里程碑、出现明显矛盾或用户要求时，才重写全书快速回顾。不要因同步新增划线而自动增加图谱文件。
-
-## 按需读取
-
-- 接收本地或云盘文件时读取 `references/file-intake.md`。
-- 判断旧版、新版、译者差异和确认阈值时读取 `references/edition-alignment.md`。
-- 生成基础稿、延展地图、最终文档和图谱时读取 `references/reading-workflow.md`。
-- 解释质量分数或处理失败时读取 `references/quality-checks.md`。
+- [references/onboarding.md](references/onboarding.md)：首次运行初始化，或修改阅读平台、全文书源、笔记目标与客户端接入方式时读取。
+- [references/platform-import-guides.md](references/platform-import-guides.md)：导入微信读书、Kindle、得到、Apple Books、Readwise 等平台笔记，以及移出或恢复书架书目时读取。
+- [references/file-intake.md](references/file-intake.md)：生成 ISBN 检索入口、执行 A/B/C/D 全文确认、处理本地/Google Drive/OPDS/公版书源、多候选排序与安全边界时读取。
+- [references/edition-alignment.md](references/edition-alignment.md)：评估电子书与划线版本的匹配率、处理旧版或不同译本并输出版本确认报告时读取。
+- [references/quality-checks.md](references/quality-checks.md)：检查 EPUB、PDF、AZW3 质量等级、排查扫描版 OCR 或 DRM 阻断时读取。
+- [references/discussion-protocol.md](references/discussion-protocol.md)：开展单书深谈或局部问答、运用三项深化动作、执行盘中轻量核查与自然收束时读取。
+- [references/reading-workflow.md](references/reading-workflow.md)：编写第一层单书主文档、延展研究、增量更新受管标记区及适配跨笔记软件导出时读取。
+- [references/thematic-reading.md](references/thematic-reading.md)：开展第二层 2 至 N 本书主题阅读、构建不限节点数的思想脉络、主持多书圆桌、编写思辨书单或阶段复盘时读取。

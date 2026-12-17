@@ -1,0 +1,22 @@
+"""模型调用层导出。"""
+
+from .client import LLMClient, parse_json_object
+from .prompts import (
+    AGENDA_SYSTEM_PROMPT,
+    ANNUAL_CHECKUP_SYSTEM_PROMPT,
+    COMPOSE_BOOK_SYSTEM_PROMPT,
+    CROSS_LINK_SYSTEM_PROMPT,
+    DIALOGUE_TURN_SYSTEM_PROMPT,
+    ROUNDTABLE_SYSTEM_PROMPT,
+)
+
+__all__ = [
+    "AGENDA_SYSTEM_PROMPT",
+    "ANNUAL_CHECKUP_SYSTEM_PROMPT",
+    "COMPOSE_BOOK_SYSTEM_PROMPT",
+    "CROSS_LINK_SYSTEM_PROMPT",
+    "DIALOGUE_TURN_SYSTEM_PROMPT",
+    "LLMClient",
+    "ROUNDTABLE_SYSTEM_PROMPT",
+    "parse_json_object",
+]

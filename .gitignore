@@ -1,6 +1,11 @@
 .DS_Store
 __pycache__/
 *.py[cod]
+.pytest_cache/
+.venv/
+dist/
+build/
+*.egg-info/
 .env
 .env.*
 !.env.example
@@ -12,3 +17,12 @@ __pycache__/
 *.pdf
 *.sqlite
 *.sqlite3
+*.db
+*.db-wal
+*.db-shm
+web/node_modules/
+dsh-plugin/node_modules/
+web/dist/
+design-preview/
+*.tsbuildinfo
+config/providers.local.json

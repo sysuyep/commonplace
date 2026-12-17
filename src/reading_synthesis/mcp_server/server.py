@@ -1,0 +1,582 @@
+"""标准 stdio 模型上下文协议（MCP）服务：让外部 AI 工具直接读写本地 Reading Synthesis 书库。"""
+
+from __future__ import annotations
+
+import json
+import sys
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any
+
+from .. import __version__
+from ..config import get_app_paths, load_app_config, load_providers_config
+from ..context import build_l1_context_pack, identify_ambiguous_highlights
+from ..demo import seed_demo_library
+from ..exporters import (
+    execute_enex_export,
+    execute_flomo_export,
+    execute_html_export,
+    execute_notion_export,
+    execute_obsidian_export,
+    export_book_to_docx,
+    preview_docx_export,
+    preview_enex_export,
+    preview_flomo_export,
+    preview_html_export,
+    preview_notion_export,
+    preview_obsidian_export,
+)
+from ..gallery import build_gallery_from_repo, build_gallery_from_vault, write_gallery_html
+from ..ingestors import auto_parse_input, read_apple_books_sqlite, sync_book_payload
+from ..sources import resolve_all_book_sources
+from ..storage import Database, LibraryRepository
+from ..synthesis import (
+    generate_annual_checkup,
+    get_graph_payload,
+    prepare_roundtable_evidence_pack,
+    promote_links_to_topic_card,
+    run_roundtable,
+    scan_cross_book_resonance,
+)
+
+MCP_PROTOCOL_VERSION = "2024-11-05"
+
+TOOLS_SPEC: list[dict[str, Any]] = [
+    {
+        "name": "list_books",
+        "description": "列出本地 Reading Synthesis 书库中的所有书籍、来源平台、语境等级（L1–L4）与划线统计。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "import_reading_notes",
+        "description": "导入多平台阅读笔记与划线（支持微信读书复制文本、Kindle Clippings/HTML/CSV、得到文本/JSON、macOS 本地 Apple Books 只读库、Readwise CSV 与通用摘录）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "raw_text": {"type": "string", "description": "待导入的笔记原文内容（与 file_path、apple_books 三选一）"},
+                "file_path": {"type": "string", "description": "待导入的本地笔记文件绝对路径"},
+                "apple_books": {"type": "boolean", "description": "设为 true 时在 macOS 上以只读方式自动读取本机 Apple Books 标注"},
+                "platform": {
+                    "type": "string",
+                    "description": "平台标识：auto / weread_text / kindle_clippings / kindle_html / kindle_csv / dedao / apple_books / readwise_csv / universal",
+                    "default": "auto",
+                },
+                "title_hint": {"type": "string", "default": ""},
+                "author_hint": {"type": "string", "default": ""},
+            },
+        },
+    },
+    {
+        "name": "resolve_book_sources",
+        "description": "依据书目 ISBN 与清洗后主书名，返回正规书目直链模板、本地电子书库匹配、OPDS 个人书库与公版书开放接口定位结果。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "book_id": {"type": "string", "description": "本地书库中的书籍 ID"},
+                "enable_network": {"type": "boolean", "default": True, "description": "是否联网检索维基文库、古登堡计划与 Standard Ebooks"},
+            },
+            "required": ["book_id"],
+        },
+    },
+    {
+        "name": "prepare_book_context",
+        "description": "为指定书籍打包完整语境材料，返回全量个人划线与想法（绝不截断）、章节目录、L1–L4 语境说明、已保存主题/延展研究，以及可选的高歧义句子参考清单（不阻塞全书读取）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "book_id": {"type": "string", "description": "本地书库中的书籍 ID"},
+                "enable_network": {"type": "boolean", "default": False, "description": "是否同时向 Open Library 补充公开书目主题"},
+                "include_ambiguous": {"type": "boolean", "default": True, "description": "可选：是否附带高歧义句子参考清单（默认 true，仅作辅助提示，不阻塞全书读取）"},
+            },
+            "required": ["book_id"],
+        },
+    },
+    {
+        "name": "save_book_synthesis",
+        "description": "将外部 AI 整理好的单书整体回顾、跨章节思考主线、延展研究、主题标签与阶段性综合写回本地共享 SQLite 书库，并自动扫描跨书语义共振。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "book_id": {"type": "string"},
+                "intro": {
+                    "type": "string",
+                    "description": "可选：1–2 句客观平实的书目简介（约 50–95 字，用于书架卡片展示，严禁写入个人进度或划线摘录）",
+                },
+                "overview_markdown": {"type": "string"},
+                "conclusion_markdown": {"type": "string"},
+                "research_markdown": {"type": "string", "description": "可选：外部延展研究、史实考证或背景脉络补充（Markdown）"},
+                "themes": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "可选：本书显式归属的主题标签列表（用于主题阅读聚合）",
+                },
+                "threads": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "order_no": {"type": "integer"},
+                            "title": {"type": "string"},
+                            "evidence_ids": {"type": "array", "items": {"type": "string"}},
+                            "prose_markdown": {"type": "string"},
+                            "open_tension": {"type": "string"},
+                        },
+                        "required": ["title", "prose_markdown"],
+                    },
+                },
+                "scan_cross_links": {"type": "boolean", "default": True},
+            },
+            "required": ["book_id", "threads"],
+        },
+    },
+    {
+        "name": "query_cross_book_links",
+        "description": "查询本地跨书思想星图（书目、跨书关系边、已晋升常青专题），可选触发重扫或直接晋升常青专题。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "rescan": {"type": "boolean", "default": False},
+                "promote_title": {"type": "string", "description": "若提供标题则将对应关联晋升为常青跨书专题"},
+                "cross_link_ids": {"type": "array", "items": {"type": "string"}},
+                "source_book_ids": {"type": "array", "items": {"type": "string"}},
+            },
+        },
+    },
+    {
+        "name": "prepare_roundtable_evidence",
+        "description": "围绕一个现实问题，从 2–4 本书中召回带编号（E-1, E-2...）的真实划线证据包，供外部智能体直接主持多书圆桌，或直接执行并保存已校验引用的圆桌实录。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "question": {"type": "string", "description": "需要多书交锋的现实问题"},
+                "book_ids": {"type": "array", "items": {"type": "string"}, "minItems": 2},
+                "execute": {"type": "boolean", "default": False, "description": "设为 true 时立即运行并保存完整三轮圆桌"},
+            },
+            "required": ["question", "book_ids"],
+        },
+    },
+    {
+        "name": "generate_annual_checkup",
+        "description": "基于指定时间范围的书库记录生成《年度阅读思想体检报告》与新年反向书单。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "period_label": {"type": "string", "default": "2026 年度"},
+                "date_from": {"type": "string", "default": ""},
+                "date_to": {"type": "string", "default": ""},
+            },
+        },
+    },
+    {
+        "name": "export_reading_artifacts",
+        "description": "将单书整理成果预览或写入至 Obsidian（含原生 .canvas 白板）、Notion、flomo、印象笔记 .enex、Word (.docx) 或杂志级离线单页 HTML。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "book_id": {"type": "string"},
+                "target": {
+                    "type": "string",
+                    "enum": ["obsidian", "notion", "flomo", "evernote_enex", "docx", "html_report"],
+                },
+                "preview_only": {"type": "boolean", "default": False},
+                "include_canvas": {"type": "boolean", "default": True},
+                "output_dir": {"type": "string", "default": ""},
+            },
+            "required": ["book_id", "target"],
+        },
+    },
+    {
+        "name": "build_reading_gallery",
+        "description": "扫描指定 Obsidian / Markdown 阅读文件夹（或本地书库），生成包含书架、主题阅读（含思想脉络）与思辨书单的单文件离线 HTML 阅读馆页面，适配 DeepSeek Harness、WorkBuddy 预览与本地浏览器。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "vault_dir": {
+                    "type": "string",
+                    "default": "",
+                    "description": "可选：Obsidian 或本地 Markdown 阅读笔记文件夹路径；留空时优先读取本地书库",
+                },
+                "output_path": {
+                    "type": "string",
+                    "default": "",
+                    "description": "可选：单文件 HTML 输出路径，默认写入本地导出目录 reading-gallery.html",
+                },
+                "fetch_covers": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "是否联网补全本地尚未缓存的真实出版封面与豆瓣条目直链",
+                },
+            },
+        },
+    },
+]
+
+
+class ReadingSynthesisMCPServer:
+    """实现 MCP JSON-RPC 2.0 方法分发，与本地 Web 工作台共用同一套数据层。"""
+
+    def __init__(self, *, home_override: str | Path | None = None, demo: bool = False) -> None:
+        self.paths = get_app_paths(home_override, demo=demo)
+        self.db = Database(self.paths.db_file)
+        self.repo = LibraryRepository(self.db)
+        if demo and not self.repo.list_books():
+            seed_demo_library(self.repo, force_reset=False)
+
+    def handle_request(self, message: dict[str, Any]) -> dict[str, Any] | None:
+        req_id = message.get("id")
+        method = str(message.get("method") or "")
+        params = message.get("params") or {}
+
+        # Notifications without an id do not return responses
+        if req_id is None:
+            return None
+
+        try:
+            if method == "initialize":
+                return self._ok(
+                    req_id,
+                    {
+                        "protocolVersion": MCP_PROTOCOL_VERSION,
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {
+                            "name": "reading-synthesis",
+                            "version": __version__,
+                        },
+                    },
+                )
+            if method == "ping":
+                return self._ok(req_id, {})
+            if method == "tools/list":
+                return self._ok(req_id, {"tools": TOOLS_SPEC})
+            if method == "tools/call":
+                tool_name = str(params.get("name") or "")
+                arguments = params.get("arguments") or {}
+                result_obj = self.call_tool(tool_name, arguments)
+                return self._ok(
+                    req_id,
+                    {
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": json.dumps(result_obj, ensure_ascii=False, indent=2),
+                            }
+                        ],
+                        "isError": False,
+                    },
+                )
+            return self._err(req_id, -32601, f"Method not found: {method}")
+        except Exception as exc:
+            if method == "tools/call":
+                return self._ok(
+                    req_id,
+                    {
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False),
+                            }
+                        ],
+                        "isError": True,
+                    },
+                )
+            return self._err(req_id, -32000, str(exc))
+
+    def call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        if name == "list_books":
+            return {"ok": True, "books": self.repo.list_books()}
+
+        if name == "import_reading_notes":
+            if args.get("apple_books"):
+                payloads = read_apple_books_sqlite()
+            elif args.get("file_path"):
+                src = Path(str(args["file_path"])).expanduser().resolve()
+                raw_text = src.read_text(encoding="utf-8-sig")
+                payloads = auto_parse_input(
+                    raw_text,
+                    platform=str(args.get("platform") or "auto"),
+                    filename=src.name,
+                    title_hint=str(args.get("title_hint") or ""),
+                    author_hint=str(args.get("author_hint") or ""),
+                )
+            else:
+                raw_text = str(args.get("raw_text") or "")
+                payloads = auto_parse_input(
+                    raw_text,
+                    platform=str(args.get("platform") or "auto"),
+                    title_hint=str(args.get("title_hint") or ""),
+                    author_hint=str(args.get("author_hint") or ""),
+                )
+            diffs = [asdict(sync_book_payload(self.repo, p)) for p in payloads]
+            if len(self.repo.list_books()) >= 2:
+                scan_cross_book_resonance(self.repo, llm_config=None)
+            return {"ok": True, "imported_count": len(diffs), "results": diffs}
+
+        if name == "resolve_book_sources":
+            book_id = str(args["book_id"])
+            book = self.repo.get_book(book_id)
+            if not book:
+                raise ValueError(f"未找到书籍：{book_id}")
+            resolved = resolve_all_book_sources(
+                book,
+                load_providers_config(self.paths),
+                enable_network=bool(args.get("enable_network", True)),
+            )
+            return {"ok": True, **resolved}
+
+        if name == "prepare_book_context":
+            book_id = str(args["book_id"])
+            book = self.repo.get_book(book_id)
+            if not book:
+                raise ValueError(f"未找到书籍：{book_id}")
+            l1_pack = build_l1_context_pack(
+                self.repo,
+                book_id,
+                enable_network=bool(args.get("enable_network", False)),
+            )
+            include_ambiguous = bool(args.get("include_ambiguous", True))
+            ambiguous = (
+                identify_ambiguous_highlights(self.repo, book_id, limit=4)
+                if include_ambiguous
+                else []
+            )
+            all_evidence = [
+                {
+                    "id": ev["id"],
+                    "chapter_title": ev["chapter_title"],
+                    "quote_text": ev["quote_text"],
+                    "thought_text": ev["thought_text"],
+                }
+                for ev in (book.get("evidence") or [])
+            ]
+            return {
+                "ok": True,
+                "book_id": book_id,
+                "title": book["title"],
+                "author": book["author"],
+                "context_level": book["context_level"],
+                "themes": book.get("themes") or [],
+                "research_markdown": book.get("research_markdown") or "",
+                "chapters": [ch.get("title") or "" for ch in (book.get("chapters") or [])],
+                "l1_markdown": l1_pack["markdown"],
+                "ambiguous_highlights": ambiguous,
+                "context_blocks": book.get("context_blocks") or [],
+                "evidence_count": len(all_evidence),
+                "evidence": all_evidence,
+            }
+
+        if name == "save_book_synthesis":
+            book_id = str(args["book_id"])
+            if not self.repo.get_book(book_id):
+                raise ValueError(f"未找到书籍：{book_id}")
+            raw_themes = args.get("themes")
+            raw_intro = str(args.get("intro") or "").strip()
+            if raw_intro:
+                self.repo.update_book_fields(book_id, intro=raw_intro)
+            saved_threads = self.repo.replace_threads(
+                book_id,
+                list(args.get("threads") or []),
+                overview_markdown=args.get("overview_markdown"),
+                conclusion_markdown=args.get("conclusion_markdown"),
+                research_markdown=args.get("research_markdown"),
+                themes=list(raw_themes) if isinstance(raw_themes, list) else None,
+            )
+            updated_book = self.repo.get_book(book_id) or {}
+            scan_res = None
+            if args.get("scan_cross_links", True) and len(self.repo.list_books()) >= 2:
+                scan_res = scan_cross_book_resonance(self.repo, llm_config=None)
+            return {
+                "ok": True,
+                "book_id": book_id,
+                "thread_count": len(saved_threads),
+                "themes": updated_book.get("themes") or [],
+                "has_research_markdown": bool(updated_book.get("research_markdown")),
+                "cross_links_scanned": scan_res["scanned_candidates"] if scan_res else 0,
+            }
+
+        if name == "query_cross_book_links":
+            if args.get("promote_title"):
+                card = promote_links_to_topic_card(
+                    self.repo,
+                    title=str(args["promote_title"]),
+                    cross_link_ids=list(args.get("cross_link_ids") or []),
+                    source_book_ids=list(args.get("source_book_ids") or []),
+                )
+                return {"ok": True, "promoted_topic_card": card, "graph": get_graph_payload(self.repo)}
+            if args.get("rescan"):
+                res = scan_cross_book_resonance(self.repo, llm_config=None)
+                return {"ok": True, "scanned_candidates": res["scanned_candidates"], "graph": res["graph"]}
+            return {"ok": True, "graph": get_graph_payload(self.repo)}
+
+        if name == "prepare_roundtable_evidence":
+            question = str(args["question"])
+            book_ids = list(args["book_ids"])
+            if args.get("execute"):
+                rt = run_roundtable(
+                    self.repo,
+                    question=question,
+                    book_ids=book_ids,
+                    llm_config=load_app_config(self.paths).get("llm"),
+                )
+                return {"ok": True, "roundtable": rt}
+            pack = prepare_roundtable_evidence_pack(self.repo, question=question, book_ids=book_ids)
+            return {"ok": True, "evidence_pack": pack}
+
+        if name == "generate_annual_checkup":
+            saved = generate_annual_checkup(
+                self.repo,
+                period_label=str(args.get("period_label") or "2026 年度"),
+                date_from=str(args.get("date_from") or ""),
+                date_to=str(args.get("date_to") or ""),
+                llm_config=load_app_config(self.paths).get("llm"),
+                providers_doc=load_providers_config(self.paths),
+            )
+            return {"ok": True, "checkup": saved}
+
+        if name == "export_reading_artifacts":
+            book_id = str(args["book_id"])
+            book = self.repo.get_book(book_id)
+            if not book:
+                raise ValueError(f"未找到书籍：{book_id}")
+            target = str(args["target"]).lower()
+            preview_only = bool(args.get("preview_only", False))
+            include_canvas = bool(args.get("include_canvas", True))
+            cfg = load_app_config(self.paths).get("exporters") or {}
+            topics = self.repo.list_topic_cards()
+            all_books = self.repo.list_books()
+            cross_links = self.repo.list_cross_links()
+            out_dir = Path(str(args["output_dir"])).expanduser() if args.get("output_dir") else self.paths.exports_dir
+
+            if preview_only:
+                if target == "obsidian":
+                    prev = preview_obsidian_export(
+                        book,
+                        vault_path=str(cfg.get("obsidian_vault") or ""),
+                        folder_name=str(cfg.get("obsidian_folder") or "阅读"),
+                        topics=topics,
+                        all_books=all_books,
+                        cross_links=cross_links,
+                        include_canvas=include_canvas,
+                    )
+                elif target == "notion":
+                    prev = preview_notion_export(
+                        book,
+                        database_id=str(cfg.get("notion_books_db_id") or ""),
+                        token=str(cfg.get("notion_token") or ""),
+                    )
+                elif target == "flomo":
+                    prev = preview_flomo_export(book, webhook_url=str(cfg.get("flomo_webhook_url") or ""))
+                elif target == "evernote_enex":
+                    prev = preview_enex_export(book)
+                elif target == "docx":
+                    prev = preview_docx_export(book)
+                else:
+                    prev = preview_html_export(book, topics=topics)
+                return {"ok": True, "preview": asdict(prev)}
+
+            if target == "obsidian":
+                vault_raw = str(args.get("output_dir") or cfg.get("obsidian_vault") or "").strip()
+                target_root = Path(vault_raw).expanduser() if vault_raw else (out_dir / "obsidian")
+                res = execute_obsidian_export(
+                    book,
+                    target_root=target_root,
+                    folder_name=str(cfg.get("obsidian_folder") or "阅读"),
+                    topics=topics,
+                    all_books=all_books,
+                    cross_links=cross_links,
+                    include_canvas=include_canvas,
+                )
+            elif target == "notion":
+                res = execute_notion_export(
+                    book,
+                    token=str(cfg.get("notion_token") or ""),
+                    database_id=str(cfg.get("notion_books_db_id") or ""),
+                )
+            elif target == "flomo":
+                res = execute_flomo_export(
+                    book,
+                    webhook_url=str(cfg.get("flomo_webhook_url") or ""),
+                    fallback_dir=out_dir / "flomo",
+                )
+            elif target == "evernote_enex":
+                res = execute_enex_export(book, output_dir=out_dir / "enex")
+            elif target == "docx":
+                res = export_book_to_docx(book, output_dir=out_dir / "word")
+            else:
+                res = execute_html_export(book, output_dir=out_dir / "html", topics=topics)
+            return {"ok": res.ok, "result": asdict(res)}
+
+        if name == "build_reading_gallery":
+            cache_dir = self.paths.home / "cache" / "covers"
+            fetch_covers = bool(args.get("fetch_covers", False))
+            ignored_books = load_app_config(self.paths).get("ignored_books")
+            vault_raw = str(args.get("vault_dir") or "").strip()
+            if vault_raw:
+                payload = build_gallery_from_vault(
+                    Path(vault_raw),
+                    cache_dir=cache_dir,
+                    fetch_online=fetch_covers,
+                    ignored_books=ignored_books,
+                )
+            else:
+                payload = build_gallery_from_repo(
+                    self.repo,
+                    cache_dir=cache_dir,
+                    fetch_online=fetch_covers,
+                    source_label="本地书库",
+                    ignored_books=ignored_books,
+                )
+            out_raw = str(args.get("output_path") or "").strip()
+            out_file = (
+                Path(out_raw).expanduser().resolve()
+                if out_raw
+                else (self.paths.exports_dir / "reading-gallery.html")
+            )
+            written = write_gallery_html(payload, out_file)
+            return {
+                "ok": True,
+                "output": str(written),
+                "source_mode": payload["source_mode"],
+                "book_count": len(payload["books"]),
+                "comparison_count": len(payload["comparisons"]),
+                "extended_count": len(payload["extended_books"]),
+            }
+
+        raise ValueError(f"未知的 MCP 工具：{name}")
+
+    @staticmethod
+    def _ok(req_id: Any, result: dict[str, Any]) -> dict[str, Any]:
+        return {"jsonrpc": "2.0", "id": req_id, "result": result}
+
+    @staticmethod
+    def _err(req_id: Any, code: int, message: str) -> dict[str, Any]:
+        return {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}
+
+
+def run_stdio_mcp_server(*, home_override: str | Path | None = None, demo: bool = False) -> None:
+    """运行标准 newline-delimited JSON-RPC 2.0 MCP stdio 服务。"""
+    server = ReadingSynthesisMCPServer(home_override=home_override, demo=demo)
+    stdin = sys.stdin
+    stdout = sys.stdout
+
+    for raw_line in stdin:
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except ValueError as exc:
+            err_resp = server._err(None, -32700, f"Parse error: {exc}")
+            stdout.write(json.dumps(err_resp, ensure_ascii=False) + "\n")
+            stdout.flush()
+            continue
+
+        if not isinstance(msg, dict):
+            continue
+        response = server.handle_request(msg)
+        if response is not None:
+            stdout.write(json.dumps(response, ensure_ascii=False) + "\n")
+            stdout.flush()

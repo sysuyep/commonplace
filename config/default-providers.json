@@ -1,0 +1,63 @@
+{
+  "schema_version": 2,
+  "providers": [
+    {
+      "id": "douban",
+      "name": "豆瓣读书",
+      "category": "书评与书目",
+      "enabled": true,
+      "url_template": "https://search.douban.com/book/subject_search?search_text={isbn13}",
+      "fallback_url_template": "https://search.douban.com/book/subject_search?search_text={title_clean}"
+    },
+    {
+      "id": "openlibrary",
+      "name": "Open Library",
+      "category": "公开书目库",
+      "enabled": true,
+      "url_template": "https://openlibrary.org/isbn/{isbn13}",
+      "fallback_url_template": "https://openlibrary.org/search?q={title_clean}+{author}"
+    },
+    {
+      "id": "google-books",
+      "name": "Google Books",
+      "category": "公开预览与书目",
+      "enabled": true,
+      "url_template": "https://books.google.com/books?vid=ISBN{isbn13}",
+      "fallback_url_template": "https://books.google.com/books?q={title_clean}+{author}"
+    },
+    {
+      "id": "worldcat",
+      "name": "WorldCat 全球图书馆",
+      "category": "图书馆借阅",
+      "enabled": true,
+      "url_template": "https://search.worldcat.org/search?q=bn:{isbn13}",
+      "fallback_url_template": "https://search.worldcat.org/search?q={title_clean}"
+    },
+    {
+      "id": "wikisource-zh",
+      "name": "维基文库（中文公版）",
+      "category": "公版书库",
+      "enabled": true,
+      "url_template": "https://zh.wikisource.org/w/index.php?search={title_clean}",
+      "fallback_url_template": "https://zh.wikisource.org/w/index.php?search={title_clean}"
+    },
+    {
+      "id": "gutenberg",
+      "name": "古登堡计划（公版书）",
+      "category": "公版书库",
+      "enabled": true,
+      "url_template": "https://www.gutenberg.org/ebooks/search/?query={title_clean}",
+      "fallback_url_template": "https://www.gutenberg.org/ebooks/search/?query={title_clean}"
+    },
+    {
+      "id": "semantic-scholar",
+      "name": "Semantic Scholar 学术文献",
+      "category": "延伸研究",
+      "enabled": true,
+      "url_template": "https://www.semanticscholar.org/search?q={title_clean}+{author}",
+      "fallback_url_template": "https://www.semanticscholar.org/search?q={title_clean}"
+    }
+  ],
+  "opds_catalogs": [],
+  "local_library_dirs": []
+}

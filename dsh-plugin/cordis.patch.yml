@@ -1,0 +1,4 @@
+- insert:
+    - id: reading-gallery
+      name: 'dsh-reading-gallery'
+      config: {}

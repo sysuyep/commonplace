@@ -1,0 +1,62 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "reading-synthesis"
+version = "2.0.0"
+description = "个人阅读思考与思想体检引擎：支持多平台划线导入、四级合规语境、跨书思想星图、多书圆桌对话、年度思想体检与多端原生导出。"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+authors = [
+  { name = "sysuyep" },
+]
+keywords = [
+  "reading",
+  "knowledge-management",
+  "obsidian",
+  "notion",
+  "flomo",
+  "weread",
+  "kindle",
+  "mcp",
+]
+dependencies = [
+  "fastapi>=0.115.0",
+  "uvicorn>=0.32.0",
+  "httpx>=0.28.0",
+  "pydantic>=2.10.0",
+  "python-multipart>=0.0.18",
+  "python-docx>=1.1.2",
+]
+
+[project.optional-dependencies]
+pdf = [
+  "pypdf>=5.0.0",
+]
+dev = [
+  "pytest>=8.3.0",
+  "pytest-asyncio>=0.24.0",
+]
+
+[project.scripts]
+reading-synthesis = "reading_synthesis.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/reading_synthesis"]
+artifacts = [
+  "src/reading_synthesis/web_dist/**",
+  "src/reading_synthesis/assets/**",
+]
+
+[tool.hatch.build.targets.wheel.force-include]
+"config/default-providers.json" = "reading_synthesis/_bundled/default-providers.json"
+"demo-data/seed_bundle.json" = "reading_synthesis/_bundled/seed_bundle.json"
+"scripts/book_ingest.py" = "reading_synthesis/_bundled/scripts/book_ingest.py"
+"scripts/align_weread.py" = "reading_synthesis/_bundled/scripts/align_weread.py"
+
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

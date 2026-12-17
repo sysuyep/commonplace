@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build configured book lookup links from ISBN and book metadata."""
+"""Build configured book lookup links from ISBN and book metadata (supports Schema v1 & v2)."""
 
 from __future__ import annotations
 
@@ -7,13 +7,17 @@ import argparse
 import json
 import re
 import sys
+import unicodedata
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlparse
 
-
 DEFAULT_CONFIG = Path(__file__).resolve().parent.parent / "config" / "book-link-providers.json"
-TEMPLATE_FIELDS = {"isbn", "isbn10", "isbn13", "title", "author", "publisher"}
+TEMPLATE_FIELDS = {"isbn", "isbn10", "isbn13", "title", "title_clean", "author", "publisher"}
+EDITION_PARENS_RE = re.compile(
+    r"[\(\（\[【][^)\）\]】]{1,28}(?:版|修订|增订|珍藏|全译|典藏|精装|平装|译本|插图|畅销|套装|Kindle|ebook|edition|revised|updated)[^)\）\]】]*[\)\）\]】]",
+    re.IGNORECASE,
+)
 
 
 def load_json(path: Path) -> Any:
@@ -27,6 +31,56 @@ def load_json(path: Path) -> Any:
 
 def text(value: Any) -> str:
     return str(value).strip() if value is not None else ""
+
+
+def _extract_author_candidates(author: str) -> list[str]:
+    raw = unicodedata.normalize("NFKC", author or "").strip()
+    if not raw or raw in {"佚名", "未知", "Unknown"}:
+        return []
+    cleaned = re.sub(r"[\[［【(（][^\[\]［］【】()（）]{1,8}[\]］】)）]", " ", raw)
+    cleaned = re.sub(r"(?:等|著|编著|主编|编|译|绘|口述|合著)+$", "", cleaned).strip()
+    candidates: list[str] = []
+    for cand in [cleaned, *re.split(r"[/／、,，;；&＆\s]+", cleaned)]:
+        c = re.sub(r"(?:等|著|编著|主编|编|译)+$", "", cand.strip()).strip()
+        if len(c) >= 2 and c not in candidates:
+            candidates.append(c)
+    candidates.sort(key=len, reverse=True)
+    return candidates
+
+
+def strip_redundant_author_from_title(title: str, author: str = "") -> str:
+    """去除书名尾部经明确分隔符（空格/斜杠/括号）附带的重复作者名，保留书名本身包含的作者词。"""
+    result = (title or "").strip()
+    if not result or not author:
+        return result
+    for cand in _extract_author_candidates(author):
+        esc = re.escape(cand)
+        m_sep = re.match(
+            rf"^(.+?)(?:\s+|(?:\s*[/／·•—\-|｜]\s*)){esc}(?:\s*(?:等|著|编著|主编|编|译))?$",
+            result,
+            flags=re.IGNORECASE,
+        )
+        if m_sep and len(m_sep.group(1).strip()) >= 2:
+            return m_sep.group(1).strip()
+        m_paren = re.match(
+            rf"^(.+?)\s*[(（\[]\s*{esc}(?:\s*(?:等|著|编著|主编|编|译))?\s*[)）\]]$",
+            result,
+            flags=re.IGNORECASE,
+        )
+        if m_paren and len(m_paren.group(1).strip()) >= 2:
+            return m_paren.group(1).strip()
+    return result
+
+
+def clean_title(raw_title: str, author: str = "") -> str:
+    normalized = unicodedata.normalize("NFKC", raw_title or "").strip()
+    normalized = re.sub(r"^[《〈「『\"]+|[》〉」』\"]+$", "", normalized).strip()
+    normalized = EDITION_PARENS_RE.sub("", normalized).strip()
+    if not normalized:
+        return ""
+    parts = re.split(r"\s*[:：—\-–]{1,2}\s*", normalized, maxsplit=1)
+    result = parts[0].strip() if len(parts[0].strip()) >= 2 else normalized
+    return strip_redundant_author_from_title(result, author)
 
 
 def normalize_isbn(value: Any) -> str:
@@ -126,6 +180,7 @@ def validate_config(config: Any) -> tuple[list[dict[str, Any]], list[str]]:
             raise ValueError(f"Provider {index} must be an object")
         name = text(provider.get("name"))
         template = text(provider.get("url_template"))
+        fallback = text(provider.get("fallback_url_template"))
         enabled = provider.get("enabled") is True
         if not name and not template and not enabled:
             warnings.append(f"Provider {index} is an empty disabled slot")
@@ -134,28 +189,54 @@ def validate_config(config: Any) -> tuple[list[dict[str, Any]], list[str]]:
             raise ValueError(f"Provider {index} is missing name")
         if not template:
             raise ValueError(f"Provider {name!r} is missing url_template")
-        parsed = urlparse(template)
-        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-            raise ValueError(f"Provider {name!r} must use an absolute HTTP(S) URL template")
-        fields = set(re.findall(r"\{([a-zA-Z0-9_]+)\}", template))
-        unknown = fields - TEMPLATE_FIELDS
-        if unknown:
-            raise ValueError(f"Provider {name!r} uses unsupported fields: {', '.join(sorted(unknown))}")
-        if not fields:
-            raise ValueError(f"Provider {name!r} URL template must contain at least one template field")
-        providers.append({"name": name, "enabled": enabled, "url_template": template})
+        for label, tmpl in (("url_template", template), ("fallback_url_template", fallback)):
+            if not tmpl:
+                continue
+            parsed = urlparse(tmpl)
+            if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+                raise ValueError(f"Provider {name!r} {label} must use an absolute HTTP(S) URL template")
+            fields = set(re.findall(r"\{([a-zA-Z0-9_]+)\}", tmpl))
+            unknown = fields - TEMPLATE_FIELDS
+            if unknown:
+                raise ValueError(f"Provider {name!r} uses unsupported fields: {', '.join(sorted(unknown))}")
+            if not fields:
+                raise ValueError(f"Provider {name!r} {label} must contain at least one template field")
+        providers.append(
+            {
+                "name": name,
+                "enabled": enabled,
+                "url_template": template,
+                "fallback_url_template": fallback,
+            }
+        )
     return providers, warnings
 
 
-def build_links(providers: list[dict[str, Any]], values: dict[str, str]) -> list[dict[str, str]]:
+def build_links(providers: list[dict[str, Any]], values: dict[str, str]) -> list[dict[str, Any]]:
     encoded = {key: quote(value, safe="") for key, value in values.items()}
-    links: list[dict[str, str]] = []
+    links: list[dict[str, Any]] = []
     for provider in providers:
-        if provider["enabled"]:
-            links.append({
+        if not provider["enabled"]:
+            continue
+        primary = provider["url_template"]
+        fallback = provider.get("fallback_url_template", "")
+        primary_fields = set(re.findall(r"\{([a-zA-Z0-9_]+)\}", primary))
+        needs_isbn = bool(primary_fields & {"isbn", "isbn10", "isbn13"})
+        chosen = primary
+        used_fallback = False
+        if needs_isbn and not all(values.get(f) for f in (primary_fields & {"isbn", "isbn10", "isbn13"})):
+            if fallback:
+                chosen = fallback
+                used_fallback = True
+            else:
+                continue
+        links.append(
+            {
                 "name": provider["name"],
-                "url": provider["url_template"].format(**encoded),
-            })
+                "url": chosen.format(**encoded),
+                "used_fallback": used_fallback,
+            }
+        )
     return links
 
 
@@ -204,16 +285,19 @@ def main() -> None:
                 isbn = find_first_isbn(source)
                 if isbn:
                     break
-        if not isbn:
-            raise ValueError("No valid ISBN found; provide --isbn, --manifest, or --book-json")
 
-        isbn10 = isbn if len(isbn) == 10 else isbn13_to_10(isbn)
-        isbn13 = isbn if len(isbn) == 13 else isbn10_to_13(isbn)
+        isbn10 = (isbn if len(isbn) == 10 else isbn13_to_10(isbn)) if isbn else ""
+        isbn13 = (isbn if len(isbn) == 13 else isbn10_to_13(isbn)) if isbn else ""
+        raw_title = metadata.get("title", "")
+        if not isbn and not raw_title:
+            raise ValueError("No valid ISBN or title found; provide --isbn, --title, --manifest, or --book-json")
+
         values = {
             "isbn": isbn,
             "isbn10": isbn10,
             "isbn13": isbn13,
-            "title": metadata.get("title", ""),
+            "title": raw_title,
+            "title_clean": clean_title(raw_title, author=metadata.get("author", "")) or raw_title,
             "author": metadata.get("author", ""),
             "publisher": metadata.get("publisher", ""),
         }
@@ -223,7 +307,7 @@ def main() -> None:
         result = {"ok": True, "book": values, "links": links, "warnings": warnings}
         if args.format == "markdown":
             if links:
-                label = metadata.get("title") or isbn13 or isbn
+                label = values["title_clean"] or isbn13 or isbn
                 for link in links:
                     print(f"[{link['name']}：{label}]({link['url']})")
             else:

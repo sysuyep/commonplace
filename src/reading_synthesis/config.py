@@ -1,0 +1,478 @@
+"""本地私有目录与配置管理（~/.reading-synthesis/，与开源代码物理隔离）。"""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+import re
+import unicodedata
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+PACKAGE_DIR = Path(__file__).resolve().parent
+REPO_ROOT = PACKAGE_DIR.parent.parent
+_BUNDLED_DIR = PACKAGE_DIR / "_bundled"
+DEFAULT_PROVIDERS_FILE = (
+    REPO_ROOT / "config" / "default-providers.json"
+    if (REPO_ROOT / "config" / "default-providers.json").is_file()
+    else _BUNDLED_DIR / "default-providers.json"
+)
+DEMO_SEED_FILE = (
+    REPO_ROOT / "demo-data" / "seed_bundle.json"
+    if (REPO_ROOT / "demo-data" / "seed_bundle.json").is_file()
+    else _BUNDLED_DIR / "seed_bundle.json"
+)
+
+
+DEFAULT_APP_CONFIG: dict[str, Any] = {
+    "schema_version": 2,
+    "llm": {
+        "provider": "openai_compatible",
+        "base_url": "https://api.openai.com/v1",
+        "api_key": "",
+        "model": "gpt-4o-mini",
+        "embedding_model": "",
+        "temperature": 0.4,
+        "timeout_seconds": 90,
+    },
+    "weread": {
+        "api_key": "",
+        "skill_version": "1.0.4",
+    },
+    "exporters": {
+        "obsidian_vault": "",
+        "obsidian_folder": "阅读",
+        "notion_token": "",
+        "notion_books_db_id": "",
+        "notion_topics_db_id": "",
+        "flomo_webhook_url": "",
+    },
+    "preferences": {
+        "default_language": "zh-CN",
+        "auto_scan_cross_links": True,
+        "max_context_chars": 7000,
+    },
+    "ignored_books": {
+        "external_ids": [],
+        "titles": [],
+        "entries": [],
+    },
+}
+
+
+@dataclass(frozen=True)
+class AppPaths:
+    home: Path
+    config_file: Path
+    providers_file: Path
+    db_file: Path
+    book_cache_dir: Path
+    uploads_dir: Path
+    exports_dir: Path
+
+    def ensure_dirs(self) -> None:
+        for directory in (
+            self.home,
+            self.book_cache_dir,
+            self.uploads_dir,
+            self.exports_dir,
+        ):
+            directory.mkdir(parents=True, exist_ok=True)
+
+
+def resolve_home_dir(override: str | Path | None = None, *, demo: bool = False) -> Path:
+    if override is not None:
+        base = Path(override).expanduser().resolve()
+    else:
+        env_home = os.environ.get("READING_SYNTHESIS_HOME", "").strip()
+        if env_home:
+            base = Path(env_home).expanduser().resolve()
+        else:
+            base = (Path.home() / ".reading-synthesis").resolve()
+    return base / "demo" if demo and base.name != "demo" else base
+
+
+def get_app_paths(override: str | Path | None = None, *, demo: bool = False) -> AppPaths:
+    home = resolve_home_dir(override, demo=demo)
+    paths = AppPaths(
+        home=home,
+        config_file=home / "config.json",
+        providers_file=home / "providers.json",
+        db_file=home / "library.db",
+        book_cache_dir=home / "cache" / "books",
+        uploads_dir=home / "uploads",
+        exports_dir=home / "exports",
+    )
+    paths.ensure_dirs()
+    return paths
+
+
+def _deep_merge(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
+    merged = copy.deepcopy(base)
+    for key, value in patch.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _deep_merge(merged[key], value)
+        else:
+            merged[key] = copy.deepcopy(value)
+    return merged
+
+
+def _safe_write_json(path: Path, data: dict[str, Any], *, private: bool = False) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_suffix(path.suffix + ".tmp")
+    tmp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    if private:
+        try:
+            os.chmod(tmp_path, 0o600)
+        except OSError:
+            pass
+    tmp_path.replace(path)
+    if private:
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+
+
+def load_app_config(paths: AppPaths) -> dict[str, Any]:
+    config = copy.deepcopy(DEFAULT_APP_CONFIG)
+    if paths.config_file.is_file():
+        try:
+            stored = json.loads(paths.config_file.read_text(encoding="utf-8"))
+            if isinstance(stored, dict):
+                config = _deep_merge(config, stored)
+        except (OSError, ValueError):
+            pass
+
+    # 环境变量优先级高于本地存储，便于 CI 或临时覆盖，不落盘回写
+    env_llm_key = os.environ.get("READING_SYNTHESIS_LLM_API_KEY") or os.environ.get("OPENAI_API_KEY")
+    env_llm_base = os.environ.get("READING_SYNTHESIS_LLM_BASE_URL") or os.environ.get("OPENAI_BASE_URL")
+    env_llm_model = os.environ.get("READING_SYNTHESIS_LLM_MODEL")
+    if env_llm_key and not config["llm"].get("api_key"):
+        config["llm"]["api_key"] = env_llm_key.strip()
+    if env_llm_base and config["llm"].get("base_url") == DEFAULT_APP_CONFIG["llm"]["base_url"]:
+        config["llm"]["base_url"] = env_llm_base.strip()
+    if env_llm_model and config["llm"].get("model") == DEFAULT_APP_CONFIG["llm"]["model"]:
+        config["llm"]["model"] = env_llm_model.strip()
+
+    env_weread = os.environ.get("WEREAD_API_KEY", "").strip()
+    if env_weread and not config["weread"].get("api_key"):
+        config["weread"]["api_key"] = env_weread
+
+    env_notion = os.environ.get("NOTION_API_KEY", "").strip()
+    if env_notion and not config["exporters"].get("notion_token"):
+        config["exporters"]["notion_token"] = env_notion
+
+    return config
+
+
+def save_app_config(paths: AppPaths, patch: dict[str, Any]) -> dict[str, Any]:
+    current = copy.deepcopy(DEFAULT_APP_CONFIG)
+    if paths.config_file.is_file():
+        try:
+            stored = json.loads(paths.config_file.read_text(encoding="utf-8"))
+            if isinstance(stored, dict):
+                current = _deep_merge(current, stored)
+        except (OSError, ValueError):
+            pass
+    updated = _deep_merge(current, patch)
+    _safe_write_json(paths.config_file, updated, private=True)
+    return updated
+
+
+def mask_secret(value: str) -> str:
+    clean = (value or "").strip()
+    if not clean:
+        return ""
+    if len(clean) <= 8:
+        return "*" * len(clean)
+    return f"{clean[:4]}{'*' * (len(clean) - 8)}{clean[-4:]}"
+
+
+def sanitize_config_for_ui(config: dict[str, Any]) -> dict[str, Any]:
+    safe = copy.deepcopy(config)
+    for section, key in (
+        ("llm", "api_key"),
+        ("weread", "api_key"),
+        ("exporters", "notion_token"),
+        ("exporters", "flomo_webhook_url"),
+    ):
+        raw = str(safe.get(section, {}).get(key, "") or "")
+        safe.setdefault(section, {})[f"{key}_configured"] = bool(raw.strip())
+        safe[section][key] = mask_secret(raw) if raw else ""
+    return safe
+
+
+def load_default_providers_doc() -> dict[str, Any]:
+    if DEFAULT_PROVIDERS_FILE.is_file():
+        try:
+            data = json.loads(DEFAULT_PROVIDERS_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except (OSError, ValueError):
+            pass
+    return {"schema_version": 2, "providers": [], "opds_catalogs": [], "local_library_dirs": []}
+
+
+def load_providers_config(paths: AppPaths) -> dict[str, Any]:
+    if paths.providers_file.is_file():
+        try:
+            data = json.loads(paths.providers_file.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                data.setdefault("schema_version", 2)
+                data.setdefault("providers", [])
+                data.setdefault("opds_catalogs", [])
+                data.setdefault("local_library_dirs", [])
+                return data
+        except (OSError, ValueError):
+            pass
+    default_doc = load_default_providers_doc()
+    _safe_write_json(paths.providers_file, default_doc, private=True)
+    return default_doc
+
+
+def save_providers_config(paths: AppPaths, payload: dict[str, Any]) -> dict[str, Any]:
+    normalized = {
+        "schema_version": 2,
+        "providers": list(payload.get("providers", [])),
+        "opds_catalogs": list(payload.get("opds_catalogs", [])),
+        "local_library_dirs": list(payload.get("local_library_dirs", [])),
+    }
+    _safe_write_json(paths.providers_file, normalized, private=True)
+    return normalized
+
+
+def normalize_ignored_title(raw: str) -> str:
+    """将书名规范化为用于忽略匹配的主书名（去除书名号、样稿后缀与副标题）。"""
+    text = unicodedata.normalize("NFKC", str(raw or "")).strip()
+    text = re.sub(r"[《》〈〉「」『』]", "", text).strip()
+    text = re.sub(r"-(深度阅读样稿|划线思想图谱|读厚读薄).*$", "", text).strip()
+    parts = re.split(r"[：:（(]", text, maxsplit=1)
+    primary = parts[0].strip() if len(parts[0].strip()) >= 2 else text
+    return re.sub(r"\s+", " ", primary).strip()
+
+
+def normalize_ignored_books(raw: Any) -> dict[str, Any]:
+    """规整 ignored_books 结构，保证 external_ids / titles / entries 始终完整且无重复。"""
+    src = raw if isinstance(raw, dict) else {}
+    ext_ids: list[str] = []
+    seen_ext: set[str] = set()
+    for item in src.get("external_ids") or []:
+        val = str(item or "").strip()
+        if val and val not in seen_ext:
+            seen_ext.add(val)
+            ext_ids.append(val)
+
+    titles: list[str] = []
+    seen_titles: set[str] = set()
+    for item in src.get("titles") or []:
+        norm = normalize_ignored_title(str(item or ""))
+        key = norm.casefold()
+        if norm and key not in seen_titles:
+            seen_titles.add(key)
+            titles.append(norm)
+
+    entries: list[dict[str, Any]] = []
+    covered_ext: set[str] = set()
+    covered_titles: set[str] = set()
+    for item in src.get("entries") or []:
+        if not isinstance(item, dict):
+            continue
+        eid = str(item.get("external_id") or "").strip()
+        title = normalize_ignored_title(str(item.get("title") or ""))
+        bid = str(item.get("book_id") or "").strip()
+        if not (eid or title or bid):
+            continue
+        if eid and eid not in seen_ext:
+            seen_ext.add(eid)
+            ext_ids.append(eid)
+        if title and title.casefold() not in seen_titles:
+            seen_titles.add(title.casefold())
+            titles.append(title)
+        if eid:
+            covered_ext.add(eid)
+        if title:
+            covered_titles.add(title.casefold())
+        entries.append(
+            {
+                "book_id": bid,
+                "external_id": eid,
+                "title": title,
+                "author": str(item.get("author") or "").strip(),
+                "source_mode": str(item.get("source_mode") or "").strip(),
+                "ignored_at": str(item.get("ignored_at") or "").strip(),
+            }
+        )
+
+    for title in titles:
+        if title.casefold() not in covered_titles:
+            entries.append(
+                {
+                    "book_id": "",
+                    "external_id": "",
+                    "title": title,
+                    "author": "",
+                    "source_mode": "",
+                    "ignored_at": "",
+                }
+            )
+            covered_titles.add(title.casefold())
+
+    for eid in ext_ids:
+        if eid not in covered_ext:
+            entries.append(
+                {
+                    "book_id": "",
+                    "external_id": eid,
+                    "title": "",
+                    "author": "",
+                    "source_mode": "",
+                    "ignored_at": "",
+                }
+            )
+            covered_ext.add(eid)
+
+    return {
+        "external_ids": ext_ids,
+        "titles": titles,
+        "entries": entries,
+    }
+
+
+def is_book_ignored(
+    ignored_books: dict[str, Any] | None,
+    *,
+    external_id: str = "",
+    title: str = "",
+    title_clean: str = "",
+) -> bool:
+    """按 external_book_id 或规范化主书名判断书籍是否处于忽略列表中。"""
+    if not ignored_books:
+        return False
+    norm = normalize_ignored_books(ignored_books)
+    eid = str(external_id or "").strip()
+    if eid and eid in norm["external_ids"]:
+        return True
+    ignored_title_keys = {t.casefold() for t in norm["titles"]}
+    for cand in (title_clean, title):
+        ct = normalize_ignored_title(cand)
+        if ct and ct.casefold() in ignored_title_keys:
+            return True
+    return False
+
+
+def get_ignored_books(paths: AppPaths) -> dict[str, Any]:
+    cfg = load_app_config(paths)
+    return normalize_ignored_books(cfg.get("ignored_books"))
+
+
+def add_ignored_book(
+    paths: AppPaths,
+    *,
+    external_id: str = "",
+    title: str = "",
+    book_id: str = "",
+    author: str = "",
+    source_mode: str = "",
+) -> dict[str, Any]:
+    """将指定书目加入 ignored_books 并持久化到 config.json。"""
+    current = get_ignored_books(paths)
+    eid = str(external_id or "").strip()
+    clean_title = normalize_ignored_title(title)
+    bid = str(book_id or "").strip()
+    clean_author = str(author or "").strip()
+    clean_mode = str(source_mode or "").strip()
+    if not (eid or clean_title or bid):
+        return current
+
+    ext_ids = list(current["external_ids"])
+    if eid and eid not in ext_ids:
+        ext_ids.append(eid)
+
+    titles = list(current["titles"])
+    title_keys = {t.casefold() for t in titles}
+    if clean_title and clean_title.casefold() not in title_keys:
+        titles.append(clean_title)
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    entries = list(current["entries"])
+    matched_idx = -1
+    for idx, entry in enumerate(entries):
+        if (
+            (eid and entry.get("external_id") == eid)
+            or (clean_title and entry.get("title", "").casefold() == clean_title.casefold())
+            or (bid and entry.get("book_id") == bid)
+        ):
+            matched_idx = idx
+            break
+    new_entry = {
+        "book_id": bid or (entries[matched_idx]["book_id"] if matched_idx >= 0 else ""),
+        "external_id": eid or (entries[matched_idx]["external_id"] if matched_idx >= 0 else ""),
+        "title": clean_title or (entries[matched_idx]["title"] if matched_idx >= 0 else ""),
+        "author": clean_author or (entries[matched_idx]["author"] if matched_idx >= 0 else ""),
+        "source_mode": clean_mode or (entries[matched_idx]["source_mode"] if matched_idx >= 0 else ""),
+        "ignored_at": now_iso,
+    }
+    if matched_idx >= 0:
+        entries[matched_idx] = new_entry
+    else:
+        entries.append(new_entry)
+
+    updated = normalize_ignored_books({"external_ids": ext_ids, "titles": titles, "entries": entries})
+    save_app_config(paths, {"ignored_books": updated})
+    return updated
+
+
+def remove_ignored_book(
+    paths: AppPaths,
+    *,
+    external_id: str = "",
+    title: str = "",
+    book_id: str = "",
+) -> dict[str, Any]:
+    """从 ignored_books 移除指定书目（同步清除交叉关联的 external_id 与 title），并持久化。"""
+    current = get_ignored_books(paths)
+    target_eid = str(external_id or "").strip()
+    target_title_key = normalize_ignored_title(title).casefold()
+    target_bid = str(book_id or "").strip()
+    if not (target_eid or target_title_key or target_bid):
+        return current
+
+    drop_eids: set[str] = {target_eid} if target_eid else set()
+    drop_title_keys: set[str] = {target_title_key} if target_title_key else set()
+    remaining_entries: list[dict[str, Any]] = []
+
+    for entry in current["entries"]:
+        e_eid = str(entry.get("external_id") or "").strip()
+        e_title_key = normalize_ignored_title(str(entry.get("title") or "")).casefold()
+        e_bid = str(entry.get("book_id") or "").strip()
+        matches = (
+            (target_eid and e_eid == target_eid)
+            or (target_title_key and e_title_key == target_title_key)
+            or (target_bid and e_bid == target_bid)
+        )
+        if matches:
+            if e_eid:
+                drop_eids.add(e_eid)
+            if e_title_key:
+                drop_title_keys.add(e_title_key)
+        else:
+            remaining_entries.append(entry)
+
+    remaining_ext = [x for x in current["external_ids"] if x not in drop_eids]
+    remaining_titles = [t for t in current["titles"] if t.casefold() not in drop_title_keys]
+    updated = normalize_ignored_books(
+        {"external_ids": remaining_ext, "titles": remaining_titles, "entries": remaining_entries}
+    )
+    save_app_config(paths, {"ignored_books": updated})
+    return updated
+
+
+def clear_ignored_books(paths: AppPaths) -> dict[str, Any]:
+    """清空全部忽略书目记录。"""
+    empty = {"external_ids": [], "titles": [], "entries": []}
+    save_app_config(paths, {"ignored_books": empty})
+    return empty
