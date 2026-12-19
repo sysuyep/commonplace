@@ -52,7 +52,7 @@
 2. **核对本书他处原文**：需要确认本书其他章节对同一概念的定义、反例或前后表述是否一致。有本地电子书索引时，优先运行本地检索：
    ```bash
    python3 "${SKILL_DIR}/scripts/search_book.py" \
-     --index ~/.reading-synthesis/cache/books/<hash>/index.sqlite \
+     --index ~/.commonplace/cache/books/<hash>/index.sqlite \
      --query "<待核对关键词或原句>" --limit 5 --context 1
    ```
 3. **核实被引用学者或原著立场**：需要验证书中提及的思想家、研究论文或竞争学派的真实论点，避免把二手转述当作原著立场。

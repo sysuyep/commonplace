@@ -1,9 +1,9 @@
-# Reading Synthesis
+# Commonplace
 
 一套用于个人深度阅读的 Skill 与本地阅读看板（书斋）。
 
 <p align="center">
-  <img src="web/overview.jpg" width="600" alt="Reading Synthesis 与书斋介绍" />
+  <img src="web/overview.jpg" width="600" alt="Commonplace 与书斋介绍" />
 </p>
 
 ## 为什么要做这个 Skill
@@ -12,7 +12,7 @@
 
 真正读懂一本书，往往发生在充分的对话和理解式剖析里。把零散的划线放回原书上下文，围绕书中的核心观念反复追问、辨析前提、对照自己的实际经验——当你把这些关键问题聊透并真正理解之后，你不需要去背每一条笔记写了什么，这些消化过的想法会自然留在你的深层记忆里，成为随时可以调用的判断。
 
-Reading Synthesis 围绕这个过程而建：先把多平台零散的划线收拢并放回原书语境，通过充分对话帮你把核心观点想明白，再将讨论后的理解整理成结构清晰的单书笔记、跨书主题阅读和思辨书单，最后在本地阅读看板里安静回顾。
+Commonplace 围绕这个过程而建：先把多平台零散的划线收拢并放回原书语境，通过充分对话帮你把核心观点想明白，再将讨论后的理解整理成结构清晰的单书笔记、跨书主题阅读和思辨书单，最后在本地阅读看板里安静回顾。
 
 ---
 
@@ -23,7 +23,7 @@ Reading Synthesis 围绕这个过程而建：先把多平台零散的划线收�
 1. **汇总多平台划线，找回原书上下文**
    支持微信读书、Kindle、得到图书、Apple Books、Readwise 及通用文本导入。整理整本书时，如果本地已有对应的无加密 EPUB、PDF、AZW3 电子书或匹配到公版书源，Skill 会自动对齐划线并提取前后段落，还原作者原本的论证语境；手头暂时没有电子书时，也可直接基于目录、全部划线与个人想法展开讨论。
 2. **以充分对话做理解式剖析，沉淀单书笔记**
-   Skill 会先从你的全部划线中归纳出关注主线和候选议题，再与你围绕关键问题展开多轮探讨——理清因果链条、检验隐含前提和反例、结合你的现实处境推演适用边界。讨论充分后整理为本书的深度思考笔记，按思考主线组织内容，文末完整保留全部原始划线。过程记录与缓存统一存放在 `~/.reading-synthesis/`，外部笔记工具里只保留整理好的笔记。
+   Skill 会先从你的全部划线中归纳出关注主线和候选议题，再与你围绕关键问题展开多轮探讨——理清因果链条、检验隐含前提和反例、结合你的现实处境推演适用边界。讨论充分后整理为本书的深度思考笔记，按思考主线组织内容，文末完整保留全部原始划线。过程记录与缓存统一存放在 `~/.commonplace/`，外部笔记工具里只保留整理好的笔记。
 3. **跨书主题阅读与思辨书单**
    读过几本同一议题的书后，可以把 2 本及以上的书放在一起做主题阅读，梳理思想演进脉络、对照各书的核心主张与分歧；也可以基于现有书架的视角偏好，生成包含相反或补充立场的思辨书单。你既可以在对话里随时主动发起，也可以在整理完一本新书、同主题累计达到 2 本及以上时，由 Skill 主动提醒并更新。
 4. **导出到常用笔记软件**
@@ -39,7 +39,7 @@ Reading Synthesis 围绕这个过程而建：先把多平台零散的划线收�
 - **主题阅读**：左侧提供分类目录与关键词搜索，顶部展示关联书封，正文按「思想脉络」「核心主张」「核心分歧」「综合判断」展开。思想脉络图支持全屏缩放、平移与上下游高亮；正文中的引文编号悬停或点击即可查看原书出处与个人批注。
 - **思辨书单**：集中呈现与已读书目形成观点对照的延伸书目，展示中英文书名、作者与出版社、核心观点对比说明，以及豆瓣读书和微信读书直链。
 
-看板支持三种打开方式：DeepSeek Harness 侧栏面板、本地浏览器服务（`reading-synthesis serve`）、以及可随时保存转发的单文件离线网页（`reading-synthesis gallery`）。
+看板支持三种打开方式：DeepSeek Harness 侧栏面板、本地浏览器服务（`commonplace serve`）、以及可随时保存转发的单文件离线网页（`commonplace gallery`）。
 
 ---
 
@@ -53,28 +53,28 @@ Reading Synthesis 围绕这个过程而建：先把多平台零散的划线收�
 2. 在输入框中直接粘贴仓库地址并点击「安装」：
 
 ```text
-https://github.com/sysuyep/reading-synthesis
+https://github.com/sysuyep/commonplace
 ```
 
-安装完成后重启或刷新即可生效：侧栏会自动出现「书斋」阅读看板，对话中也会同步启用 `reading-synthesis` Skill，无需再装第二个仓库，也无需手动安装 Python 第三方依赖。
+安装完成后重启或刷新即可生效：侧栏会自动出现「书斋」阅读看板，对话中也会同步启用 `commonplace` Skill，无需再装第二个仓库，也无需手动安装 Python 第三方依赖。
 
 ### 方式二：Claude Code / Codex / Antigravity / Cursor 等用户
 
 克隆仓库后执行一键脚本：
 
 ```bash
-git clone https://github.com/sysuyep/reading-synthesis.git
-cd reading-synthesis
+git clone https://github.com/sysuyep/commonplace.git
+cd commonplace
 ./install.sh
 ```
 
-脚本会自动将 Skill 链接到你本机已使用的 AI 工具目录，并装好本地阅读看板命令 `reading-synthesis`（如本机装有 DeepSeek Harness，也会同步完成插件注册）。
+脚本会自动将 Skill 链接到你本机已使用的 AI 工具目录，并装好本地阅读看板命令 `commonplace`（如本机装有 DeepSeek Harness，也会同步完成插件注册）。
 
 - 如果**只需要对话 Skill**、暂不需要本地网页看板，可运行 `./install.sh --skill-only`。
 - 装完后可运行示例模式预览看板效果（内置 5 本书目、2 篇主题阅读与 3 本思辨书单）：
 
 ```bash
-reading-synthesis --demo serve
+commonplace --demo serve
 ```
 
 - **可选：接入 MCP 服务**
@@ -83,8 +83,8 @@ reading-synthesis --demo serve
 ```json
 {
   "mcpServers": {
-    "reading-synthesis": {
-      "command": "reading-synthesis",
+    "commonplace": {
+      "command": "commonplace",
       "args": ["mcp"]
     }
   }
@@ -101,7 +101,7 @@ reading-synthesis --demo serve
 - “同步一下我微信读书的划线”
 - “我想聊聊刚读完的这本书”
 
-**首次使用时**，Skill 会检查本机 `~/.reading-synthesis/config.json`。若尚未初始化，会一次性向你确认三项基础设置（只需填写当下会用到的部分，其余留空后续随时补充）：
+**首次使用时**，Skill 会检查本机 `~/.commonplace/config.json`。若尚未初始化，会一次性向你确认三项基础设置（只需填写当下会用到的部分，其余留空后续随时补充）：
 
 1. **平时用哪些阅读平台**：例如微信读书（直接粘贴导出的笔记文本，或配合同步工具增量拉取）、Kindle、得到图书或 Apple Books。
 2. **笔记最终保存到哪里**：填写保存笔记的本地文件夹路径（例如 Obsidian 笔记库中的阅读目录），或按需填写 Notion、flomo 等导出目标。
@@ -123,23 +123,23 @@ reading-synthesis --demo serve
 
 ```bash
 # 启动本地阅读看板（默认读取本地书库；加 --vault 可直接读取 Obsidian / Markdown 目录）
-reading-synthesis serve
-reading-synthesis serve --vault "/path/to/Obsidian/阅读"
+commonplace serve
+commonplace serve --vault "/path/to/Obsidian/阅读"
 
 # 生成单文件离线 HTML 看板
-reading-synthesis gallery --vault "/path/to/Obsidian/阅读" --out ./reading-gallery.html
+commonplace gallery --vault "/path/to/Obsidian/阅读" --out ./reading-gallery.html
 
 # 导入本地笔记文件或 macOS Apple Books 划线
-reading-synthesis import "/path/to/My Clippings.txt"
-reading-synthesis import --apple-books
+commonplace import "/path/to/My Clippings.txt"
+commonplace import --apple-books
 
 # 将指定书目导出至 Obsidian / Notion / flomo / 印象笔记 / Word / HTML
-reading-synthesis export <book_id> --target obsidian --out "/path/to/ObsidianVault"
+commonplace export <book_id> --target obsidian --out "/path/to/ObsidianVault"
 ```
 
 ---
 
 ## 六、隐私与协议
 
-- **本地数据独立存放**：所有个人划线、本地书库、封面缓存与配置文件都保存在你电脑的 `~/.reading-synthesis/` 目录中，与代码完全分开，无云端上传或数据统计。
+- **本地数据独立存放**：所有个人划线、本地书库、封面缓存与配置文件都保存在你电脑的 `~/.commonplace/` 目录中，与代码完全分开，无云端上传或数据统计。
 - **开源协议**：本项目基于 [GNU General Public License v3.0](LICENSE) 开源。

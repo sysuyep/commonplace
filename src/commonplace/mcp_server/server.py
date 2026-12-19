@@ -1,4 +1,4 @@
-"""标准 stdio 模型上下文协议（MCP）服务：让外部 AI 工具直接读写本地 Reading Synthesis 书库。"""
+"""标准 stdio 模型上下文协议（MCP）服务：让外部 AI 工具直接读写本地 Commonplace 书库。"""
 
 from __future__ import annotations
 
@@ -44,7 +44,7 @@ MCP_PROTOCOL_VERSION = "2024-11-05"
 TOOLS_SPEC: list[dict[str, Any]] = [
     {
         "name": "list_books",
-        "description": "列出本地 Reading Synthesis 书库中的所有书籍、来源平台、语境等级（L1–L4）与划线统计。",
+        "description": "列出本地 Commonplace 书库中的所有书籍、来源平台、语境等级（L1–L4）与划线统计。",
         "inputSchema": {
             "type": "object",
             "properties": {},
@@ -243,7 +243,7 @@ class ReadingSynthesisMCPServer:
                         "protocolVersion": MCP_PROTOCOL_VERSION,
                         "capabilities": {"tools": {}},
                         "serverInfo": {
-                            "name": "reading-synthesis",
+                            "name": "commonplace",
                             "version": __version__,
                         },
                     },

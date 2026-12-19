@@ -6,7 +6,7 @@ import vm from 'node:vm';
 const ROOT = import.meta.dirname;
 const WEB_CSS_PATH = path.resolve(ROOT, '..', 'web', 'src', 'styles.css');
 const CLIENT_SRC_PATH = path.join(ROOT, 'client-src', 'plugin-client.js');
-const ICONS_DIR = path.resolve(ROOT, '..', 'src', 'reading_synthesis', 'assets', 'icons');
+const ICONS_DIR = path.resolve(ROOT, '..', 'src', 'commonplace', 'assets', 'icons');
 
 /**
  * 将主工程 web/src/styles.css 严格作用域化至 .rs-dsh-root，
@@ -33,7 +33,7 @@ function scopeCss(rawCss, scopeSelector = '.rs-dsh-root') {
         }
         let atHeader = noComments.slice(start, i).trim();
         i++; // skip '{'
-        if (/^@(-webkit-)?keyframes\b/i.test(atHeader)) {
+        if (/^@((-webkit-)?keyframes|font-face)\b/i.test(atHeader)) {
           let depth = 1;
           const bodyStart = i;
           while (i < n && depth > 0) {

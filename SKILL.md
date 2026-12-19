@@ -1,5 +1,5 @@
 ---
-name: reading-synthesis
+name: commonplace
 description: >-
   个人深度阅读、多平台划线同步、理解式对话剖析、跨书主题阅读、思辨书单与本地阅读看板工作流。
   支持微信读书、Kindle、得到图书、Apple Books、Readwise 及通用文本导入，
@@ -10,7 +10,7 @@ description: >-
   仅查询书目简介或零散百科问答无需启动本流程。
 ---
 
-# Reading Synthesis
+# Commonplace
 
 将散落在多平台的电子书划线与想法，放回原书上下文，通过充分对话把核心观点想明白，再整理成结构清晰的单书笔记、跨书主题阅读与思辨书单，并在本地阅读看板（书斋）中回顾。
 
@@ -18,19 +18,19 @@ description: >-
 
 1. **按需求直达**：直接回应用户当次诉求（同步划线、整书剖析、局部问答、主题阅读、思辨书单、书架整理或打开阅读看板），不强行套用固定流程表，也不展示人为模式菜单。
 2. **整书剖析优先恢复全文语境**：做全书深度整理时，先拉齐全部划线与个人想法，依据可靠 ISBN 与书目信息检索本地电子书或生成查书链接并一次性确认全文来源；仅在用户明确选择暂不提供全文时采用无全文基础稿，并如实注明语境范围。
-3. **过程资料与正式笔记分离**：原始划线、电子书缓存、索引、过程讨论与暂存问题留在 `~/.reading-synthesis/`；外部笔记目录中只保留两层笔记——单书笔记（`<笔记目录>/<书名>.md`）与跨书主题阅读（`<笔记目录>/主题阅读/<主题名>.md`）。
+3. **过程资料与正式笔记分离**：原始划线、电子书缓存、索引、过程讨论与暂存问题留在 `~/.commonplace/`；外部笔记目录中只保留两层笔记——单书笔记（`<笔记目录>/<书名>.md`）与跨书主题阅读（`<笔记目录>/主题阅读/<主题名>.md`）。
 4. **对等深入讨论**：先呈现基于上下文的初步理解与候选议题，向用户核对并按其意愿调整方向；不设字数、问数或轮次上限，通过反方质疑、具体场景检验与已有书库对照推进思考，依据对话进展自然收束。
 5. **原文与论述分离**：引用块只放逐字原文并置于论述之前；解释、上下文恢复与用户判断融入连续书面语，不使用“书中在说 / 你的思考”类切段标签；更新已有文档时只替换自动更新区，始终保留用户的 `## 我的补充`。
 
 ## 首次使用检查
 
-执行任务前静默检查 `~/.reading-synthesis/config.json`。若文件缺失，或阅读平台、书源与笔记目录均未配置，先读取 [references/onboarding.md](references/onboarding.md) 一次完成基础设置；已有配置时直接跳过，仅在用户要求调整设置时再次进入。
+执行任务前静默检查 `~/.commonplace/config.json`。若文件缺失，或阅读平台、书源与笔记目录均未配置，先读取 [references/onboarding.md](references/onboarding.md) 一次完成基础设置；已有配置时直接跳过，仅在用户要求调整设置时再次进入。
 
 ## 按意图分发
 
 | 用户意图 | 执行动作 | 按需读取参考文档 |
 |---|---|---|
-| 首次使用 / 修改平台、书源或笔记目录 | 检查并更新 `~/.reading-synthesis/config.json` 与 `providers.json` | [references/onboarding.md](references/onboarding.md) |
+| 首次使用 / 修改平台、书源或笔记目录 | 检查并更新 `~/.commonplace/config.json` 与 `providers.json` | [references/onboarding.md](references/onboarding.md) |
 | 同步或导入多平台划线 | 按平台导入笔记（微信读书支持粘贴文本，或通过已配置的同步工具增量拉取）；同步时自动清洗书名并联网补全两行客观简介 | [references/platform-import-guides.md](references/platform-import-guides.md) |
 | 深入剖析整本书 | 收齐全部划线 → 确认全文与对齐上下文 → 深入对话 → 撰写单书笔记与导出 | 依次按需读 [file-intake.md](references/file-intake.md)、[discussion-protocol.md](references/discussion-protocol.md)、[reading-workflow.md](references/reading-workflow.md) |
 | 只聊书里的 1–2 个具体问题 | 定位已有上下文（有本地索引时用 `search_book.py` 查相关段落），直接展开讨论 | [references/discussion-protocol.md](references/discussion-protocol.md) |
@@ -45,14 +45,14 @@ description: >-
 
 ## 工具与运行入口
 
-本地书库、命令行、可选 MCP 服务、独立脚本与阅读看板共享 `~/.reading-synthesis/`（含 `config.json`、`providers.json`、`library.db`、`cache/`、`exports/`）。
+本地书库、命令行、可选 MCP 服务、独立脚本与阅读看板共享 `~/.commonplace/`（含 `config.json`、`providers.json`、`library.db`、`cache/`、`exports/`）。
 
 - **独立零依赖脚本（`${SKILL_DIR}/scripts/`）**：`book_ingest.py`、`align_weread.py`、`sync_evidence.py`、`build_context.py`、`search_book.py`、`build_book_links.py`。调用时以本 `SKILL.md` 所在目录作为 `SKILL_DIR`，使用绝对路径执行。
-- **可选 MCP 服务（`reading-synthesis mcp`）**：
+- **可选 MCP 服务（`commonplace mcp`）**：
   - 书库与导入：`list_books`、`import_reading_notes`、`resolve_book_sources`、`prepare_book_context`
   - 笔记与跨书：`save_book_synthesis`、`query_cross_book_links`、`prepare_roundtable_evidence`、`generate_annual_checkup`
   - 导出与看板：`export_reading_artifacts`、`build_reading_gallery`
-- **命令行（`reading-synthesis`）**：`serve`、`gallery`、`import`、`resolve`、`roundtable`、`checkup`、`export`、`mcp`（演示模式加 `--demo`）。
+- **命令行（`commonplace`）**：`serve`、`gallery`、`import`、`resolve`、`roundtable`、`checkup`、`export`、`mcp`（演示模式加 `--demo`）。
 - **可选桌面插件（DeepSeek Harness）**：若当前环境已启用 `reading_gallery` 宿主工具，可直接调用其读取书架、切换目录、移出/恢复书目或生成离线 HTML。
 - **凭证安全**：读取平台接口密钥时优先使用环境变量或本机安全配置；严禁打印、写入日志或提交任何密钥。
 

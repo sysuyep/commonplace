@@ -3174,7 +3174,9 @@ function ReadingGalleryApp({ cssText, icons = {} }) {
                 onClick: () => handleSelectTab('shelf'),
               },
               LampLogoSvg(26, false),
-              h('span', { className: 'brand-title' }, '书斋')
+              h('span', { className: 'brand-title' }, '书斋'),
+              h('span', { className: 'brand-divider', 'aria-hidden': 'true' }, '·'),
+              h('span', { className: 'brand-wordmark' }, 'Commonplace')
             )
           ),
           h(

@@ -21,7 +21,7 @@ const VAULT_WATCH_SUBDIRS = ['', '主题阅读', '主题对读', '对比视角',
  * DeepSeek Harness 0.2.2+ 书斋阅读看板后端插件入口：
  * - 通过 ctx.connection.fetch.register 挂载 /api/reading-gallery/* 路由（buffered 模式）
  * - 通过 ctx.tools.register 注册 reading_gallery 宿主工具（声明完整 output schema/render）
- * - 通过 ctx.inject({ skills: null }, ...) 自动注册随仓内置的 reading-synthesis Skill
+ * - 通过 ctx.inject({ skills: null }, ...) 自动注册随仓内置的 commonplace Skill
  * - 通过 computeSourceStamp 自动侦测配置、数据库与笔记目录变化，零手动刷新缓存失效
  * - 所有注册包入 ctx.effect(...) 确保热重载零残留；apply() 严格返回 undefined
  */
@@ -61,7 +61,7 @@ export function parseSkillMarkdown(raw, locator = 'SKILL.md') {
       idx += 1;
     }
   }
-  const name = String(meta.name || 'reading-synthesis').trim();
+  const name = String(meta.name || 'commonplace').trim();
   const description = String(meta.description || '').trim();
   if (!description) {
     throw new Error(`${SKILL_PROVIDER_NAME}: ${locator} has no description`);
@@ -118,9 +118,13 @@ function expandHomePath(raw) {
 function resolveHomeDir(homeOverride = '') {
   const override = expandHomePath(homeOverride);
   if (override) return path.resolve(override);
-  const envHome = expandHomePath(process.env.READING_SYNTHESIS_HOME || '');
+  const envHome = expandHomePath(
+    process.env.COMMONPLACE_HOME || process.env.READING_SYNTHESIS_HOME || ''
+  );
   if (envHome) return path.resolve(envHome);
-  return path.resolve(path.join(os.homedir(), '.reading-synthesis'));
+  const primary = path.resolve(path.join(os.homedir(), '.commonplace'));
+  const legacy = path.resolve(path.join(os.homedir(), '.reading-synthesis'));
+  return !existsSync(primary) && existsSync(legacy) ? legacy : primary;
 }
 
 function resolvePythonBin(config = {}) {

@@ -15,7 +15,7 @@ from urllib.parse import quote, urlparse
 DEFAULT_CONFIG = (
     Path(__file__).resolve().parent.parent
     / "src"
-    / "reading_synthesis"
+    / "commonplace"
     / "assets"
     / "default-providers.json"
 )

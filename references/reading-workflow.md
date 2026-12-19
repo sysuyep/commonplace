@@ -1,8 +1,8 @@
 # 单书笔记写作与导出规范（第一层）
 
-Reading Synthesis 采用两层通用笔记结构：第一层为**单书笔记**（本规范），每本书固定沉淀为一份连续文档；第二层为**跨书主题阅读**（见 [thematic-reading.md](thematic-reading.md)），跨书聚合 2 至 N 本同主题书籍。
+Commonplace 采用两层通用笔记结构：第一层为**单书笔记**（本规范），每本书固定沉淀为一份连续文档；第二层为**跨书主题阅读**（见 [thematic-reading.md](thematic-reading.md)），跨书聚合 2 至 N 本同主题书籍。
 
-原始记录、缓存与过程性草稿留在 `~/.reading-synthesis/`，不往用户的外部笔记目录散落按单条划线拆分的碎片文件。
+原始记录、缓存与过程性草稿留在 `~/.commonplace/`，不往用户的外部笔记目录散落按单条划线拆分的碎片文件。
 
 ## 一、单书笔记标准结构
 
@@ -38,7 +38,7 @@ Reading Synthesis 采用两层通用笔记结构：第一层为**单书笔记**�
 # 书名
 （简短书目与语境说明）
 
-<!-- reading-synthesis:start -->
+<!-- commonplace:start -->
 ## 全书快速回顾 / 当前阅读回顾
 ### 核心判断
 ### 未决问题
@@ -48,7 +48,7 @@ Reading Synthesis 采用两层通用笔记结构：第一层为**单书笔记**�
 ## 延展研究（可选）
 ## 当前综合
 ## 研究来源（如有延展研究）
-<!-- reading-synthesis:end -->
+<!-- commonplace:end -->
 
 <!-- evidence-index:start -->
 ## 原文索引（按章节折叠，保留全部划线）
@@ -106,9 +106,9 @@ Reading Synthesis 采用两层通用笔记结构：第一层为**单书笔记**�
 通过以下边界注释隔离自动更新区与手写区：
 
 ```markdown
-<!-- reading-synthesis:start -->
+<!-- commonplace:start -->
 系统可更新的综合正文
-<!-- reading-synthesis:end -->
+<!-- commonplace:end -->
 
 <!-- evidence-index:start -->
 自动同步的全部按章节原文索引

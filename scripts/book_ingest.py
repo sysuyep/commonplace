@@ -394,7 +394,7 @@ def extract_azw3(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]], dict
     converter = shutil.which("ebook-convert")
     if not converter:
         raise RuntimeError("AZW3 requires Calibre command ebook-convert; provide EPUB/PDF or install Calibre")
-    with tempfile.TemporaryDirectory(prefix="reading-synthesis-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="commonplace-") as tmp:
         epub_path = Path(tmp) / "converted.epub"
         result = run_command([converter, str(path), str(epub_path)], timeout=300)
         if result.returncode != 0 or not epub_path.exists():

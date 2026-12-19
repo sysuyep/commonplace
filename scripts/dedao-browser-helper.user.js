@@ -1,6 +1,6 @@
 // ==UserScript==
-// @name         Reading Synthesis - 得到网页笔记本地导出助手
-// @namespace    https://github.com/sysuyep/reading-synthesis
+// @name         Commonplace - 得到网页笔记本地导出助手
+// @namespace    https://github.com/sysuyep/commonplace
 // @version      0.1.0
 // @description  在用户自行登录的得到网页笔记页，将当前页面已加载的划线与想法整理为标准 JSON 文件供本地导入，不采集账号凭证。
 // @match        https://www.dedao.cn/*
@@ -65,7 +65,7 @@
     if (document.getElementById("rs-dedao-export-btn")) return;
     const btn = document.createElement("button");
     btn.id = "rs-dedao-export-btn";
-    btn.textContent = "导出笔记 JSON（Reading Synthesis）";
+    btn.textContent = "导出笔记 JSON（Commonplace）";
     Object.assign(btn.style, {
       position: "fixed",
       right: "20px",

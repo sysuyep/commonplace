@@ -6,8 +6,10 @@ import re
 from collections import defaultdict
 from typing import Any
 
-SYNTHESIS_START = "<!-- reading-synthesis:start -->"
-SYNTHESIS_END = "<!-- reading-synthesis:end -->"
+SYNTHESIS_START = "<!-- commonplace:start -->"
+SYNTHESIS_END = "<!-- commonplace:end -->"
+LEGACY_SYNTHESIS_START = "<!-- reading-synthesis:start -->"
+LEGACY_SYNTHESIS_END = "<!-- reading-synthesis:end -->"
 EVIDENCE_START = "<!-- evidence-index:start -->"
 EVIDENCE_END = "<!-- evidence-index:end -->"
 LEGACY_EVIDENCE_START = "<!-- weread-evidence:start -->"
@@ -204,7 +206,9 @@ def merge_managed_markdown(
 
     updated = existing_content
     syn_pattern = re.compile(
-        re.escape(SYNTHESIS_START) + r".*?" + re.escape(SYNTHESIS_END),
+        f"(?:{re.escape(SYNTHESIS_START)}|{re.escape(LEGACY_SYNTHESIS_START)})"
+        r".*?"
+        f"(?:{re.escape(SYNTHESIS_END)}|{re.escape(LEGACY_SYNTHESIS_END)})",
         re.DOTALL,
     )
     if syn_pattern.search(updated):

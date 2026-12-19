@@ -10,6 +10,7 @@ build/
 .env.*
 !.env.example
 .book-cache/
+.commonplace/
 .reading-synthesis/
 电子书库/
 *.epub

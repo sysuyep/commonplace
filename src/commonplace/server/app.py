@@ -30,9 +30,9 @@ def create_app(
     vault_dir: str | Path | None = None,
 ) -> FastAPI:
     app = FastAPI(
-        title="Reading Synthesis 2.0",
+        title="Commonplace",
         version=__version__,
-        description="Reading Synthesis 2.0 本地阅读服务接口",
+        description="Commonplace 本地阅读服务接口",
     )
     app.state.runtime = create_runtime(home_override=home_override, demo=demo, vault_dir=vault_dir)
 
@@ -78,9 +78,9 @@ def create_app(
         return HTMLResponse(
             content=(
                 "<!doctype html><html lang='zh-CN'><meta charset='utf-8'/>"
-                "<title>Reading Synthesis 2.0</title>"
+                "<title>Commonplace</title>"
                 "<body style='font-family:Noto Serif SC,Songti SC,serif;background:#ffffff;color:#14171f;padding:48px;'>"
-                "<h1>Reading Synthesis 2.0 本地服务已就绪</h1>"
+                "<h1>Commonplace 本地服务已就绪</h1>"
                 "<p>前端页面尚未构建，请先在 <code>web/</code> 目录执行 <code>npm run build</code>，"
                 "或访问 <a href='/docs'>/docs</a> 查看接口文档。</p></body></html>"
             )

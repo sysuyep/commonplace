@@ -97,10 +97,10 @@ test('DSH host plugin apply(), routes, folder switch, standalone HTML, and tool 
     assert.equal(skillProviders.length, 1);
     const listedSkills = await skillProviders[0].list();
     assert.equal(listedSkills.length, 1);
-    assert.equal(listedSkills[0].name, 'reading-synthesis');
+    assert.equal(listedSkills[0].name, 'commonplace');
     assert.ok(listedSkills[0].description.length > 10);
     const loadedSkill = await skillProviders[0].get(listedSkills[0]);
-    assert.ok(loadedSkill.content.includes('Reading Synthesis'));
+    assert.ok(loadedSkill.content.includes('Commonplace'));
 
     // 1. Cross-site header rejected
     const csrfResp = await routes.get('/api/reading-gallery/data').fetch(
@@ -272,8 +272,8 @@ async function seedIsolatedLibraryDb(tmpHome, booksSpec) {
 import json, sys
 from pathlib import Path
 sys.path.insert(0, ${JSON.stringify(path.resolve(PLUGIN_DIR, '..', 'src'))})
-from reading_synthesis.config import get_app_paths
-from reading_synthesis.storage import Database, LibraryRepository
+from commonplace.config import get_app_paths
+from commonplace.storage import Database, LibraryRepository
 paths = get_app_paths(sys.argv[1], demo=False)
 repo = LibraryRepository(Database(paths.db_file))
 for spec in json.loads(sys.argv[2]):
@@ -300,8 +300,8 @@ async function countBooksInIsolatedDb(tmpHome) {
   const pyCode = `
 import sys
 sys.path.insert(0, ${JSON.stringify(path.resolve(PLUGIN_DIR, '..', 'src'))})
-from reading_synthesis.config import get_app_paths
-from reading_synthesis.storage import Database, LibraryRepository
+from commonplace.config import get_app_paths
+from commonplace.storage import Database, LibraryRepository
 paths = get_app_paths(sys.argv[1], demo=False)
 repo = LibraryRepository(Database(paths.db_file))
 print(len(repo.list_books()))
@@ -502,7 +502,7 @@ test('Root package.json unifies DSH one-click install and bundled Skill provider
   const provider = createReadingSynthesisSkillProvider(REPO_ROOT);
   assert.ok(provider);
   const items = await provider.list();
-  assert.equal(items[0].name, 'reading-synthesis');
+  assert.equal(items[0].name, 'commonplace');
   assert.equal(items[0].resourceBase.kind, 'directory');
   assert.equal(items[0].resourceBase.path, REPO_ROOT.split(path.sep).join('/'));
 });

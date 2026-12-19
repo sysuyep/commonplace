@@ -5,7 +5,7 @@ import path from "path";
 export default defineConfig({
   plugins: [react()],
   build: {
-    outDir: path.resolve(__dirname, "../src/reading_synthesis/web_dist"),
+    outDir: path.resolve(__dirname, "../src/commonplace/web_dist"),
     emptyOutDir: true,
     sourcemap: false,
   },

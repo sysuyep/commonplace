@@ -1,13 +1,13 @@
 # 多平台阅读笔记导入与书架管理指引
 
-本工具将主流阅读平台的划线与想法统一整理写入本地书库（`~/.reading-synthesis/library.db`），按稳定标识执行增量同步，完整保留全部个人记录。
+本工具将主流阅读平台的划线与想法统一整理写入本地书库（`~/.commonplace/library.db`），按稳定标识执行增量同步，完整保留全部个人记录。
 
 ## 一、微信读书
 
 ### 方式 A：复制粘贴导出文本（免配置，通用默认）
 
 1. 在微信读书手机 App 或网页端打开目标书籍，进入「笔记」页导出并复制笔记文本。
-2. 直接粘贴进对话，或通过 `import_reading_notes(raw_text=..., platform="weread_text")`、命令行 `reading-synthesis import <file>` 导入。
+2. 直接粘贴进对话，或通过 `import_reading_notes(raw_text=..., platform="weread_text")`、命令行 `commonplace import <file>` 导入。
 3. 系统自动识别书名、作者、章节、划线与个人想法。
 
 ### 方式 B：接口增量同步（可选，需已配置同步工具与密钥）
@@ -32,12 +32,12 @@
 ### 方式 A：Notebook HTML 或 CSV（推荐，保留完整章节名）
 
 1. 在 Kindle App 或阅读器中打开目标书籍，进入「笔记本（Notebook）」导出 `.html` 或 `.csv`。
-2. 调用 `import_reading_notes(file_path=..., platform="kindle_html")`（或 `kindle_csv`），或运行 `reading-synthesis import <file>` 导入。
+2. 调用 `import_reading_notes(file_path=..., platform="kindle_html")`（或 `kindle_csv`），或运行 `commonplace import <file>` 导入。
 
 ### 方式 B：批量导入 `My Clippings.txt`
 
 1. 连接 Kindle 拷贝设备中的 `/documents/My Clippings.txt`（较新款采用 MTP 协议的机型，macOS 用户可使用 OpenMTP 等工具导出）。
-2. 运行 `reading-synthesis import /path/My\ Clippings.txt` 或调用 `import_reading_notes`，系统会自动按书拆分、合并重复划线并关联对应批注。
+2. 运行 `commonplace import /path/My\ Clippings.txt` 或调用 `import_reading_notes`，系统会自动按书拆分、合并重复划线并关联对应批注。
 
 ## 三、得到图书
 
@@ -46,7 +46,7 @@
 
 ## 四、Apple Books（苹果图书）
 
-- **macOS 本地只读导入**：运行 `reading-synthesis import --apple-books` 或调用 `import_reading_notes(apple_books=True)`，以严格只读模式读取本机数据库中的未删除划线与批注，不修改原文件。
+- **macOS 本地只读导入**：运行 `commonplace import --apple-books` 或调用 `import_reading_notes(apple_books=True)`，以严格只读模式读取本机数据库中的未删除划线与批注，不修改原文件。
 - **跨平台文本导入**：将 Apple Books 笔记导出为纯文本或邮件正文后，以 `platform="apple_books"` 导入。
 
 ## 五、Readwise / Kobo / 多看阅读 / 通用摘录
@@ -68,6 +68,6 @@
 
 用户要求“移出这本书”“隐藏误同步的书”或“恢复被隐藏的书”时，严格按当前数据源区分处理，绝不误删用户手写笔记：
 
-- **本地书库模式（`library.db`）**：删除数据库中的该书记录，并将其标识与书名写入 `~/.reading-synthesis/config.json` 的 `ignored_books`，防止后续同步重新导入。
+- **本地书库模式（`library.db`）**：删除数据库中的该书记录，并将其标识与书名写入 `~/.commonplace/config.json` 的 `ignored_books`，防止后续同步重新导入。
 - **本地笔记目录模式（Obsidian / Markdown 文件夹）**：仅写入 `ignored_books` 在阅读看板中隐藏，**绝不删除磁盘上的 `.md` 原文件**。
 - **操作入口**：可在阅读看板卡片右上角移出，后续在顶栏右上角「书库设置」中单本恢复或全部恢复；也可通过命令行、接口或桌面插件动作（`remove_book` / `restore_book`）操作。

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Reading Synthesis 一键安装脚本
+# Commonplace 一键安装脚本
 # - 自动将 Skill 链接至本机已使用的 AI 工具目录（~/.agents/skills、~/.claude/skills、~/.codex/skills）
-# - 安装本地 reading-synthesis 命令（用于本地阅读看板、离线 HTML、多平台导入导出与可选 MCP 服务）
+# - 安装本地 commonplace 命令（用于本地阅读看板、离线 HTML、多平台导入导出与可选 MCP 服务）
 # - 若检测到 DeepSeek Harness 桌面端，同步注册侧栏「书斋」插件
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -34,8 +34,13 @@ done
 
 link_skill_dir() {
   local base_dir="$1"
-  local target="${base_dir}/reading-synthesis"
+  local target="${base_dir}/commonplace"
+  local legacy="${base_dir}/reading-synthesis"
   mkdir -p "$base_dir"
+  if [ -L "$legacy" ]; then
+    rm -f "$legacy"
+    echo "[Skill] 已清理旧名软链接: $legacy"
+  fi
   if [ -L "$target" ]; then
     ln -sfn "$REPO_DIR" "$target"
     echo "[Skill] 已更新软链接: $target -> $REPO_DIR"
@@ -61,7 +66,7 @@ fi
 
 if [ "$SKILL_ONLY" -eq 1 ]; then
   echo ""
-  echo "Skill 安装完成。现在可以在对话中直接使用 reading-synthesis。"
+  echo "Skill 安装完成。现在可以在对话中直接使用 commonplace。"
   exit 0
 fi
 
@@ -77,13 +82,13 @@ else
   "${VENV_DIR}/bin/pip" install --quiet --upgrade pip >/dev/null 2>&1 || true
   "${VENV_DIR}/bin/pip" install --quiet "$REPO_DIR"
   mkdir -p "$HOME/.local/bin"
-  ln -sfn "${VENV_DIR}/bin/reading-synthesis" "$HOME/.local/bin/reading-synthesis"
-  echo "[CLI] 已安装命令: $HOME/.local/bin/reading-synthesis"
+  ln -sfn "${VENV_DIR}/bin/commonplace" "$HOME/.local/bin/commonplace"
+  echo "[CLI] 已安装命令: $HOME/.local/bin/commonplace"
   case ":${PATH}:" in
     *":$HOME/.local/bin:"*) ;;
     *)
-      echo "提示: 若终端提示找不到 reading-synthesis，请将 ~/.local/bin 加入 PATH，"
-      echo "      或直接运行: ${VENV_DIR}/bin/reading-synthesis serve"
+      echo "提示: 若终端提示找不到 commonplace，请将 ~/.local/bin 加入 PATH，"
+      echo "      或直接运行: ${VENV_DIR}/bin/commonplace serve"
       ;;
   esac
 fi
@@ -98,4 +103,4 @@ fi
 echo ""
 echo "安装完成："
 echo "  - 对话启动：直接说“帮我初始化一下阅读整理环境”或“同步一下微信读书划线”"
-echo "  - 体验看板：reading-synthesis --demo serve"
+echo "  - 体验看板：commonplace --demo serve"

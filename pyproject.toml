@@ -3,7 +3,7 @@ requires = ["hatchling>=1.25.0"]
 build-backend = "hatchling.build"
 
 [project]
-name = "reading-synthesis"
+name = "commonplace"
 version = "2.0.0"
 description = "面向个人深度阅读的 Skill 与本地阅读看板：把零散的电子书划线放回原书语境，通过充分对话读懂核心观点，整理为单书笔记、跨书主题阅读与思辨书单。"
 readme = "README.md"
@@ -41,18 +41,18 @@ dev = [
 ]
 
 [project.scripts]
-reading-synthesis = "reading_synthesis.cli:main"
+commonplace = "commonplace.cli:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/reading_synthesis"]
+packages = ["src/commonplace"]
 artifacts = [
-  "src/reading_synthesis/web_dist/**",
-  "src/reading_synthesis/assets/**",
+  "src/commonplace/web_dist/**",
+  "src/commonplace/assets/**",
 ]
 
 [tool.hatch.build.targets.wheel.force-include]
-"scripts/book_ingest.py" = "reading_synthesis/_bundled/scripts/book_ingest.py"
-"scripts/align_weread.py" = "reading_synthesis/_bundled/scripts/align_weread.py"
+"scripts/book_ingest.py" = "commonplace/_bundled/scripts/book_ingest.py"
+"scripts/align_weread.py" = "commonplace/_bundled/scripts/align_weread.py"
 
 
 [tool.pytest.ini_options]

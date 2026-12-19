@@ -352,7 +352,7 @@ def render_book_html_report(book: dict[str, Any], *, topics: list[dict[str, Any]
 <body>
   <main class="page">
     <header class="masthead">
-      <span class="kicker">Reading Synthesis 深度阅读档案</span>
+      <span class="kicker">Commonplace 深度阅读档案</span>
       <h1>{escape(book['title'])}</h1>
       <div class="meta-row">
         {f'<span>作者：{escape(str(book.get("author") or "").strip())}</span>' if str(book.get("author") or "").strip() else ''}
@@ -392,7 +392,7 @@ def render_book_html_report(book: dict[str, Any], *, topics: list[dict[str, Any]
     </section>
 
     <footer class="footer">
-      <span>由 Reading Synthesis 2.0 本地生成，可离线阅读与打印</span>
+      <span>由 Commonplace 本地生成，可离线阅读与打印</span>
       <span>证据级别：{escape(ctx_level)}</span>
     </footer>
   </main>
@@ -517,7 +517,7 @@ def render_annual_checkup_html(checkup: dict[str, Any]) -> str:
     </section>
 
     <footer class="footer">
-      <span>由 Reading Synthesis 2.0 本地思想体检引擎生成</span>
+      <span>由 Commonplace 本地思想体检引擎生成</span>
       <span>支持浏览器离线珍藏或直接打印为 PDF</span>
     </footer>
   </main>

@@ -12,12 +12,12 @@
 
 1. **汇总书目元数据**：优先使用已导入书目或阅读平台明确返回的 ISBN、书名、作者、译者、出版社与出版时间。
 2. **检索自有书源并生成查书链接**：
-   - 使用 MCP 或命令行时，调用 `resolve_book_sources(book_id)` 或 `reading-synthesis resolve <book_id>`，一并返回用户已配置的查书链接、本地电子书库命中结果、私人书库命中结果以及公版书源（维基文库、古登堡计划、Standard Ebooks）检索结果。
+   - 使用 MCP 或命令行时，调用 `resolve_book_sources(book_id)` 或 `commonplace resolve <book_id>`，一并返回用户已配置的查书链接、本地电子书库命中结果、私人书库命中结果以及公版书源（维基文库、古登堡计划、Standard Ebooks）检索结果。
    - 使用独立脚本时，保存书目元数据 JSON 并运行：
      ```bash
      python3 "${SKILL_DIR}/scripts/build_book_links.py" \
        --book-json /path/book_info.json \
-       --config ~/.reading-synthesis/providers.json \
+       --config ~/.commonplace/providers.json \
        --format markdown
      ```
 3. **ISBN 使用规则**：
@@ -51,7 +51,7 @@
 ```bash
 # 1. 提取章节、段落并建立本地 SQLite 检索索引（原文件只读）
 python3 "${SKILL_DIR}/scripts/book_ingest.py" /absolute/path/book.epub \
-  --cache-root ~/.reading-synthesis/cache/books
+  --cache-root ~/.commonplace/cache/books
 
 # 2. 对齐全部平台划线
 python3 "${SKILL_DIR}/scripts/align_weread.py" \

@@ -1,4 +1,4 @@
-"""本地私有目录与配置管理（~/.reading-synthesis/，与开源代码独立存放）。"""
+"""本地私有目录与配置管理（~/.commonplace/，与开源代码独立存放）。"""
 
 from __future__ import annotations
 
@@ -79,11 +79,16 @@ def resolve_home_dir(override: str | Path | None = None, *, demo: bool = False) 
     if override is not None:
         base = Path(override).expanduser().resolve()
     else:
-        env_home = os.environ.get("READING_SYNTHESIS_HOME", "").strip()
+        env_home = (
+            os.environ.get("COMMONPLACE_HOME", "").strip()
+            or os.environ.get("READING_SYNTHESIS_HOME", "").strip()
+        )
         if env_home:
             base = Path(env_home).expanduser().resolve()
         else:
-            base = (Path.home() / ".reading-synthesis").resolve()
+            primary = (Path.home() / ".commonplace").resolve()
+            legacy = (Path.home() / ".reading-synthesis").resolve()
+            base = legacy if (not primary.exists() and legacy.exists()) else primary
     return base / "demo" if demo and base.name != "demo" else base
 
 
@@ -140,9 +145,20 @@ def load_app_config(paths: AppPaths) -> dict[str, Any]:
             pass
 
     # 环境变量优先级高于本地存储，便于 CI 或临时覆盖，不落盘回写
-    env_llm_key = os.environ.get("READING_SYNTHESIS_LLM_API_KEY") or os.environ.get("OPENAI_API_KEY")
-    env_llm_base = os.environ.get("READING_SYNTHESIS_LLM_BASE_URL") or os.environ.get("OPENAI_BASE_URL")
-    env_llm_model = os.environ.get("READING_SYNTHESIS_LLM_MODEL")
+    env_llm_key = (
+        os.environ.get("COMMONPLACE_LLM_API_KEY")
+        or os.environ.get("READING_SYNTHESIS_LLM_API_KEY")
+        or os.environ.get("OPENAI_API_KEY")
+    )
+    env_llm_base = (
+        os.environ.get("COMMONPLACE_LLM_BASE_URL")
+        or os.environ.get("READING_SYNTHESIS_LLM_BASE_URL")
+        or os.environ.get("OPENAI_BASE_URL")
+    )
+    env_llm_model = (
+        os.environ.get("COMMONPLACE_LLM_MODEL")
+        or os.environ.get("READING_SYNTHESIS_LLM_MODEL")
+    )
     if env_llm_key and not config["llm"].get("api_key"):
         config["llm"]["api_key"] = env_llm_key.strip()
     if env_llm_base and config["llm"].get("base_url") == DEFAULT_APP_CONFIG["llm"]["base_url"]:

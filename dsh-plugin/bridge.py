@@ -1,4 +1,4 @@
-"""DeepSeek Harness 插件后端桥接脚本：直接复用 reading_synthesis.gallery 模块读写阅读目录与生成离线页。"""
+"""DeepSeek Harness 插件后端桥接脚本：直接复用 commonplace.gallery 模块读写阅读目录与生成离线页。"""
 
 from __future__ import annotations
 
@@ -8,13 +8,13 @@ import sys
 from pathlib import Path
 from typing import Any
 
-# 允许在源码目录或已安装环境中直接导入 reading_synthesis
+# 允许在源码目录或已安装环境中直接导入 commonplace
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC_DIR = REPO_ROOT / "src"
 if SRC_DIR.is_dir() and str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from reading_synthesis.config import (  # noqa: E402
+from commonplace.config import (  # noqa: E402
     add_ignored_book,
     clear_ignored_books,
     get_app_paths,
@@ -24,15 +24,15 @@ from reading_synthesis.config import (  # noqa: E402
     remove_ignored_book,
     save_app_config,
 )
-from reading_synthesis.demo import seed_demo_library  # noqa: E402
-from reading_synthesis.gallery import (  # noqa: E402
+from commonplace.demo import seed_demo_library  # noqa: E402
+from commonplace.gallery import (  # noqa: E402
     build_gallery_from_repo,
     build_gallery_from_vault,
     find_vault_book_ref,
     render_gallery_html,
     write_gallery_html,
 )
-from reading_synthesis.storage import Database, LibraryRepository  # noqa: E402
+from commonplace.storage import Database, LibraryRepository  # noqa: E402
 
 
 def _find_repo_book(
@@ -247,7 +247,7 @@ def _handle_restore_book(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="DeepSeek Harness Reading Gallery Bridge")
-    parser.add_argument("--home", default="", help="可选：覆盖私有数据目录（默认 ~/.reading-synthesis）")
+    parser.add_argument("--home", default="", help="可选：覆盖私有数据目录（默认 ~/.commonplace）")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_get = sub.add_parser("get")

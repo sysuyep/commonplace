@@ -6,8 +6,8 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from reading_synthesis.server import create_app
-from reading_synthesis.synthesis.roundtable import validate_roundtable_citations
+from commonplace.server import create_app
+from commonplace.synthesis.roundtable import validate_roundtable_citations
 
 
 def test_roundtable_citation_validator_strips_hallucinated_handles() -> None:

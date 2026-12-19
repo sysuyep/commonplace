@@ -110,7 +110,7 @@ books:
 
 当用户提出一个具体现实或理论难题，希望调动书库中 2 至 N 本书展开辩论时：
 
-1. **提取真实编号证据**：先调用 MCP `prepare_roundtable_evidence(question, book_ids)`（或 CLI `reading-synthesis roundtable`），为每本书从真实划线中检索并分配连续编号（`[E-1]`、`[E-2]`……）。
+1. **提取真实编号证据**：先调用 MCP `prepare_roundtable_evidence(question, book_ids)`（或 CLI `commonplace roundtable`），为每本书从真实划线中检索并分配连续编号（`[E-1]`、`[E-2]`……）。
 2. **三步结构化交锋**：
    - 各自立论：各书依据真实证据阐明对问题的核心判断与前提；
    - 边界质询：指出彼此的隐含假设、盲区与失效条件；
@@ -144,7 +144,7 @@ type: 思辨书单
 
 ### 2. 阶段 / 年度阅读复盘
 
-可调用 MCP `generate_annual_checkup` 或 CLI `reading-synthesis checkup --period "<时期>"` 汇总指定时间段的书库记录，输出：
+可调用 MCP `generate_annual_checkup` 或 CLI `commonplace checkup --period "<时期>"` 汇总指定时间段的书库记录，输出：
 
 - 该阶段反复追问的核心主题与时间分布；
 - 同一议题在前后阶段的认识变化；

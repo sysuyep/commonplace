@@ -1,4 +1,4 @@
 interface:
-  display_name: "Reading Synthesis 深度阅读"
+  display_name: "Commonplace 深度阅读"
   short_description: "把电子书划线放回原书语境，通过对话读懂核心观点，整理单书笔记、主题阅读、思辨书单与本地阅读看板"
-  default_prompt: "使用 $reading-synthesis 同步我正在读的书，结合原书语境展开对话剖析并整理笔记，开展跨书主题阅读，或更新本地阅读看板。"
+  default_prompt: "使用 $commonplace 同步我正在读的书，结合原书语境展开对话剖析并整理笔记，开展跨书主题阅读，或更新本地阅读看板。"

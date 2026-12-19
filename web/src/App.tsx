@@ -2869,6 +2869,8 @@ export function App() {
             >
               <LampLogo size={26} />
               <span className="brand-title">书斋</span>
+              <span className="brand-divider" aria-hidden="true">·</span>
+              <span className="brand-wordmark">Commonplace</span>
             </button>
           </div>
 

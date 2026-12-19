@@ -2,23 +2,23 @@
   "name": "dsh-reading-gallery",
   "version": "2.0.0",
   "type": "module",
-  "description": "面向个人深度阅读的 Skill 与「书斋」阅读看板（DeepSeek Harness 一键安装即可同时启用看板插件与 reading-synthesis Skill）。",
+  "description": "面向个人深度阅读的 Skill 与「书斋」阅读看板（DeepSeek Harness 一键安装即可同时启用看板插件与 commonplace Skill）。",
   "license": "GPL-3.0-only",
   "author": "sysuyep",
-  "homepage": "https://github.com/sysuyep/reading-synthesis#readme",
+  "homepage": "https://github.com/sysuyep/commonplace#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/sysuyep/reading-synthesis.git"
+    "url": "git+https://github.com/sysuyep/commonplace.git"
   },
   "bugs": {
-    "url": "https://github.com/sysuyep/reading-synthesis/issues"
+    "url": "https://github.com/sysuyep/commonplace/issues"
   },
   "keywords": [
     "dsh-plugin",
     "deepseek-harness",
     "dsh",
     "reading-gallery",
-    "reading-synthesis",
+    "commonplace",
     "reading"
   ],
   "main": "./dsh-plugin/index.js",

@@ -7,16 +7,16 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from reading_synthesis.cli import main as cli_main
-from reading_synthesis.demo import seed_demo_library
-from reading_synthesis.gallery import (
+from commonplace.cli import main as cli_main
+from commonplace.demo import seed_demo_library
+from commonplace.gallery import (
     build_gallery_from_repo,
     build_gallery_from_vault,
     render_gallery_html,
 )
-from reading_synthesis.mcp_server import ReadingSynthesisMCPServer
-from reading_synthesis.server import create_app
-from reading_synthesis.storage import Database, LibraryRepository
+from commonplace.mcp_server import ReadingSynthesisMCPServer
+from commonplace.server import create_app
+from commonplace.storage import Database, LibraryRepository
 
 
 def _create_sample_vault(root: Path) -> Path:
@@ -203,7 +203,7 @@ def test_build_gallery_from_demo_repo(tmp_path: Path) -> None:
         assert any(node["kind"] == "classic" for node in comp["lineage"])
 
     html = render_gallery_html(payload)
-    assert "书斋 · 个人阅读馆" in html
+    assert "书斋 · Commonplace" in html
     assert "穷查理宝典" in html
     assert "主题阅读" in html
     assert "思想脉络" in html
@@ -240,7 +240,7 @@ def test_build_gallery_from_vault_synthetic_and_real(tmp_path: Path) -> None:
     # 如果显式通过环境变量提供了真实 Obsidian 导出目录，一并验证实际解析无异常
     import os
 
-    real_vault_env = os.environ.get("READING_SYNTHESIS_TEST_VAULT", "").strip()
+    real_vault_env = os.environ.get("COMMONPLACE_TEST_VAULT", "").strip()
     real_vault = Path(real_vault_env).expanduser() if real_vault_env else None
     if real_vault and real_vault.is_dir():
         real_payload = build_gallery_from_vault(real_vault, fetch_online=False)
@@ -328,12 +328,12 @@ def test_gallery_api_cli_and_mcp(tmp_path: Path, capsys) -> None:
 
 def test_large_book_over_80_highlights_preserved_everywhere(tmp_path: Path) -> None:
     """超过 80 条划线在深谈消化、成稿组装、MCP 语境包、通用 Markdown 与阅读馆中均完整保留、零截断。"""
-    from reading_synthesis.config import get_app_paths
-    from reading_synthesis.exporters.obsidian import execute_obsidian_export
-    from reading_synthesis.ingestors import sync_book_payload
-    from reading_synthesis.models import NormalizedBookPayload, NormalizedChapter, NormalizedEvidence
-    from reading_synthesis.synthesis.book_composer import _build_composer_material, compose_book_synthesis
-    from reading_synthesis.synthesis.dialogue import _format_evidence_digest
+    from commonplace.config import get_app_paths
+    from commonplace.exporters.obsidian import execute_obsidian_export
+    from commonplace.ingestors import sync_book_payload
+    from commonplace.models import NormalizedBookPayload, NormalizedChapter, NormalizedEvidence
+    from commonplace.synthesis.book_composer import _build_composer_material, compose_book_synthesis
+    from commonplace.synthesis.dialogue import _format_evidence_digest
 
     paths = get_app_paths(tmp_path / "large_home")
     repo = LibraryRepository(Database(paths.db_file))
@@ -476,14 +476,14 @@ def test_large_book_over_80_highlights_preserved_everywhere(tmp_path: Path) -> N
 
 def test_dialogue_prompts_and_signal_based_stage_progression(tmp_path: Path) -> None:
     """验证提示词已去除机械字数/追问上限，且深谈阶段仅按显式切换或收束信号推进。"""
-    from reading_synthesis.config import get_app_paths
-    from reading_synthesis.ingestors import parse_weread_text, sync_book_payload
-    from reading_synthesis.llm.prompts import (
+    from commonplace.config import get_app_paths
+    from commonplace.ingestors import parse_weread_text, sync_book_payload
+    from commonplace.llm.prompts import (
         AGENDA_SYSTEM_PROMPT,
         COMPOSE_BOOK_SYSTEM_PROMPT,
         DIALOGUE_TURN_SYSTEM_PROMPT,
     )
-    from reading_synthesis.synthesis.dialogue import (
+    from commonplace.synthesis.dialogue import (
         confirm_dialogue_agenda,
         start_book_dialogue,
         stream_dialogue_turn,
@@ -538,8 +538,8 @@ def test_dialogue_prompts_and_signal_based_stage_progression(tmp_path: Path) -> 
 
 def test_remove_and_restore_book_library_and_vault_modes(tmp_path: Path) -> None:
     """验证移出书架/恢复在 library 模式（删库+写忽略+阻止重同步复活）与 vault 模式（仅隐藏、绝不删原文件）下的行为。"""
-    from reading_synthesis.ingestors import sync_book_payload
-    from reading_synthesis.models import NormalizedBookPayload, NormalizedEvidence
+    from commonplace.ingestors import sync_book_payload
+    from commonplace.models import NormalizedBookPayload, NormalizedEvidence
 
     # 1. Library 模式：删除 SQLite（含级联表）并写入 ignored_books，阻止重新同步复活
     lib_home = tmp_path / "lib_home"
@@ -837,7 +837,7 @@ books:
 
 def test_notion_chunked_export_over_40_highlights_and_over_90_blocks(monkeypatch) -> None:
     """验证 Notion 导出在 >40 条划线且顶层块超过 90 个时，完整按章节分组折叠并通过 PATCH 分批追加。"""
-    from reading_synthesis.exporters import notion as notion_mod
+    from commonplace.exporters import notion as notion_mod
 
     chapters = [{"title": f"第 {c} 章"} for c in range(1, 3)]
     evidence = [
@@ -1155,7 +1155,7 @@ books:
 
 def test_redesign_core_claims_citations_counter_prose_and_liquid_glass(tmp_path: Path) -> None:
     """验证新版多书核心主张、行内编号引证、单段思辨说明、英文原名、液态玻璃配色与官方图标嵌入。"""
-    from reading_synthesis.gallery.covers import load_platform_icons_data_uris
+    from commonplace.gallery.covers import load_platform_icons_data_uris
 
     icons = load_platform_icons_data_uris()
     assert icons["douban"].startswith("data:image/png;base64,")
@@ -1274,8 +1274,8 @@ type: 思辨书单
     assert "is-douban is-compact" in html
 
     # 验证书名尾部重复作者去重（保留书名固有作者词，并验证旧书名封面缓存平滑迁移）
-    from reading_synthesis.gallery.covers import resolve_book_visual
-    from reading_synthesis.sources.title_normalizer import clean_book_title
+    from commonplace.gallery.covers import resolve_book_visual
+    from commonplace.sources.title_normalizer import clean_book_title
 
     assert clean_book_title("领导力沉思录 刘澜", author="刘澜") == "领导力沉思录"
     assert clean_book_title("组织原则 / 张三 著", author="[中]张三") == "组织原则"
@@ -1342,7 +1342,7 @@ def test_cover_true_color_watermark_meaningful_summary_and_empty_author(tmp_path
     """验证封面真色提取（含 32-bit RGBA PNG 与纯灰封面）、同色系防撞色、柔和水印、高价值摘要过滤与空作者不补佚名。"""
     import colorsys
 
-    from reading_synthesis.gallery.covers import (
+    from commonplace.gallery.covers import (
         _hue_distance,
         _rgb_str_to_hue,
         apply_adjacent_palette_spacing,

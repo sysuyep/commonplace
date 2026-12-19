@@ -7,8 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-from reading_synthesis.cli import main as cli_main
-from reading_synthesis.mcp_server import ReadingSynthesisMCPServer
+from commonplace.cli import main as cli_main
+from commonplace.mcp_server import ReadingSynthesisMCPServer
 
 
 def test_mcp_server_full_tool_lifecycle(tmp_path: Path) -> None:
@@ -17,7 +17,7 @@ def test_mcp_server_full_tool_lifecycle(tmp_path: Path) -> None:
     # 1. initialize & tools/list
     init_resp = srv.handle_request({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
     assert init_resp is not None
-    assert init_resp["result"]["serverInfo"]["name"] == "reading-synthesis"
+    assert init_resp["result"]["serverInfo"]["name"] == "commonplace"
 
     list_resp = srv.handle_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
     assert list_resp is not None
@@ -198,7 +198,7 @@ def test_cli_subcommands_and_legacy_build_book_links(tmp_path: Path, capsys) -> 
             sys.executable,
             str(script),
             "--config",
-            str(repo_root / "src" / "reading_synthesis" / "assets" / "default-providers.json"),
+            str(repo_root / "src" / "commonplace" / "assets" / "default-providers.json"),
             "--title",
             "穷查理宝典：查理·芒格智慧箴言录（全新增订本）",
             "--author",

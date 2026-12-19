@@ -9,13 +9,13 @@ from pathlib import Path
 
 import pytest
 
-from reading_synthesis.config import get_app_paths, load_default_providers_doc
-from reading_synthesis.context import (
+from commonplace.config import get_app_paths, load_default_providers_doc
+from commonplace.context import (
     attach_context_snippet,
     build_l1_context_pack,
     identify_ambiguous_highlights,
 )
-from reading_synthesis.exporters import (
+from commonplace.exporters import (
     build_enex_xml,
     build_flomo_memos,
     build_notion_page_payload,
@@ -27,7 +27,7 @@ from reading_synthesis.exporters import (
     export_book_to_docx,
     render_annual_checkup_html,
 )
-from reading_synthesis.ingestors import (
+from commonplace.ingestors import (
     auto_parse_input,
     parse_dedao_text,
     parse_kindle_clippings,
@@ -36,15 +36,15 @@ from reading_synthesis.ingestors import (
     read_apple_books_sqlite,
     sync_book_payload,
 )
-from reading_synthesis.sources import (
+from commonplace.sources import (
     build_lookup_links,
     clean_book_title,
     resolve_all_book_sources,
     scan_local_library,
     validate_providers_config,
 )
-from reading_synthesis.storage import Database, LibraryRepository, search_cross_book_candidates
-from reading_synthesis.storage.search import search_evidence_fts
+from commonplace.storage import Database, LibraryRepository, search_cross_book_candidates
+from commonplace.storage.search import search_evidence_fts
 
 SAMPLE_WEREAD_TEXT = """《工作的意义》
 詹姆斯·苏兹曼
@@ -349,7 +349,7 @@ def test_l1_l2_context_and_all_six_exporters(tmp_path: Path) -> None:
 def test_l3_epub_fulltext_alignment(tmp_path: Path) -> None:
     import zipfile
 
-    from reading_synthesis.context import align_book_evidence_with_ebook
+    from commonplace.context import align_book_evidence_with_ebook
 
     epub_path = tmp_path / "sample.epub"
     with zipfile.ZipFile(epub_path, "w") as zf:

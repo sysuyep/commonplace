@@ -1,4 +1,4 @@
-"""Reading Synthesis 2.0 统一命令行入口（serve / import / resolve / roundtable / checkup / export / mcp）。"""
+"""Commonplace 统一命令行入口（serve / import / resolve / roundtable / checkup / export / mcp）。"""
 
 from __future__ import annotations
 
@@ -43,7 +43,7 @@ def _open_browser_later(url: str) -> None:
 def cmd_serve(args: argparse.Namespace) -> int:
     app = create_app(home_override=args.home, demo=args.demo, vault_dir=getattr(args, "vault", None))
     url = f"http://{args.host}:{args.port}"
-    print(f"书斋 · Reading Synthesis {__version__} 已启动：{url}")
+    print(f"书斋 · Commonplace {__version__} 已启动：{url}")
     if getattr(args, "vault", None):
         print(f"正在读取笔记文件夹：{Path(args.vault).expanduser().resolve()}")
     elif args.demo:
@@ -205,9 +205,9 @@ def cmd_mcp(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="reading-synthesis", description="Reading Synthesis 2.0 个人阅读思考与思想体检引擎")
+    parser = argparse.ArgumentParser(prog="commonplace", description="Commonplace 个人阅读思考与思想体检引擎")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
-    parser.add_argument("--home", help="覆盖默认私有数据目录（默认 ~/.reading-synthesis）")
+    parser.add_argument("--home", help="覆盖默认私有数据目录（默认 ~/.commonplace）")
     parser.add_argument("--demo", action="store_true", help="启用开箱演示模式（内置 5 部跨书对照示例书）")
 
     sub = parser.add_subparsers(dest="command")
