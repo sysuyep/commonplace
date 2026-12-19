@@ -78,12 +78,17 @@ def _load_payload(home_override: str | None, *, fetch_online: bool = False) -> d
             return {**payload, "demo_mode": False}
 
     # 若本地正式书库已有书籍（或用户曾从本地正式书库移出书籍）则展示正式书库；否则加载 5 册示例书房
-    repo = LibraryRepository(Database(paths.db_file))
-    has_real_books = bool(repo.list_books())
+    has_real_books = False
+    repo: LibraryRepository | None = None
+    if paths.db_file.is_file():
+        repo = LibraryRepository(Database(paths.db_file))
+        has_real_books = bool(repo.list_books())
     has_removed_real_books = any(
         entry.get("source_mode") == "library" for entry in ignored_books.get("entries", [])
     )
     if has_real_books or has_removed_real_books:
+        if repo is None:
+            repo = LibraryRepository(Database(paths.db_file))
         payload = build_gallery_from_repo(
             repo,
             cache_dir=cache_dir,
@@ -95,6 +100,8 @@ def _load_payload(home_override: str | None, *, fetch_online: bool = False) -> d
         return {**payload, "demo_mode": False}
 
     demo_paths = get_app_paths(home_override, demo=True)
+    demo_cfg = load_app_config(demo_paths)
+    demo_ignored = normalize_ignored_books(demo_cfg.get("ignored_books"))
     demo_repo = LibraryRepository(Database(demo_paths.db_file))
     if not demo_repo.list_books():
         seed_demo_library(demo_repo, force_reset=False)
@@ -104,7 +111,7 @@ def _load_payload(home_override: str | None, *, fetch_online: bool = False) -> d
         fetch_online=fetch_online,
         source_label="示例书房",
         vault_dir="",
-        ignored_books=ignored_books,
+        ignored_books=demo_ignored,
     )
     return {**payload, "demo_mode": True}
 
@@ -124,14 +131,15 @@ def _handle_remove_book(
 
     paths = get_app_paths(home_override, demo=False)
     cfg = load_app_config(paths)
+    ignored_books = normalize_ignored_books(cfg.get("ignored_books"))
     vault_raw = str((cfg.get("exporters") or {}).get("obsidian_vault") or "").strip()
 
     if vault_raw:
         vault_path = Path(vault_raw).expanduser().resolve()
         if vault_path.is_dir():
             ref = find_vault_book_ref(vault_path, book_id=bid, title=raw_title, external_id=eid)
-            if ref is None and not (raw_title or eid):
-                return {"ok": False, "status": 404, "error": f"未在当前目录找到指定书籍：{bid}"}
+            if ref is None and (bid or not (raw_title or eid)):
+                return {"ok": False, "status": 404, "error": f"未在当前目录找到指定书籍：{bid or raw_title or eid}"}
             removed_info = {
                 "book_id": ref["book_id"] if ref else bid,
                 "external_id": ref["external_id"] if ref else eid,
@@ -151,40 +159,17 @@ def _handle_remove_book(
             payload = _load_payload(home_override, fetch_online=False)
             return {"ok": True, "data": {**payload, "removed": removed_info}}
 
-    repo = LibraryRepository(Database(paths.db_file))
-    found = _find_repo_book(repo, book_id=bid, title=raw_title, external_id=eid)
-    if found is not None:
-        removed_info = {
-            "book_id": found["id"],
-            "external_id": str(found.get("external_book_id") or eid),
-            "title": str(found.get("title_clean") or found.get("title") or raw_title),
-            "author": str(found.get("author") or ""),
-            "source_mode": "library",
-            "deleted_from_db": True,
-        }
-        add_ignored_book(
-            paths,
-            external_id=removed_info["external_id"],
-            title=removed_info["title"],
-            book_id=removed_info["book_id"],
-            author=removed_info["author"],
-            source_mode="library",
-        )
-        repo.delete_book(found["id"])
-        payload = _load_payload(home_override, fetch_online=False)
-        return {"ok": True, "data": {**payload, "removed": removed_info}}
-
-    if not repo.list_books():
-        demo_paths = get_app_paths(home_override, demo=True)
-        demo_repo = LibraryRepository(Database(demo_paths.db_file))
-        demo_found = _find_repo_book(demo_repo, book_id=bid, title=raw_title, external_id=eid)
-        if demo_found is not None:
+    has_real_books = False
+    if paths.db_file.is_file():
+        repo = LibraryRepository(Database(paths.db_file))
+        found = _find_repo_book(repo, book_id=bid, title=raw_title, external_id=eid)
+        if found is not None:
             removed_info = {
-                "book_id": demo_found["id"],
-                "external_id": str(demo_found.get("external_book_id") or eid),
-                "title": str(demo_found.get("title_clean") or demo_found.get("title") or raw_title),
-                "author": str(demo_found.get("author") or ""),
-                "source_mode": "demo",
+                "book_id": found["id"],
+                "external_id": str(found.get("external_book_id") or eid),
+                "title": str(found.get("title_clean") or found.get("title") or raw_title),
+                "author": str(found.get("author") or ""),
+                "source_mode": "library",
                 "deleted_from_db": True,
             }
             add_ignored_book(
@@ -193,27 +178,60 @@ def _handle_remove_book(
                 title=removed_info["title"],
                 book_id=removed_info["book_id"],
                 author=removed_info["author"],
+                source_mode="library",
+            )
+            repo.delete_book(found["id"])
+            payload = _load_payload(home_override, fetch_online=False)
+            return {"ok": True, "data": {**payload, "removed": removed_info}}
+        has_real_books = bool(repo.list_books())
+
+    has_removed_real_books = any(
+        entry.get("source_mode") == "library" for entry in ignored_books.get("entries", [])
+    )
+    if not has_real_books and not has_removed_real_books:
+        demo_paths = get_app_paths(home_override, demo=True)
+        demo_repo = LibraryRepository(Database(demo_paths.db_file))
+        if not demo_repo.list_books():
+            seed_demo_library(demo_repo, force_reset=False)
+        demo_found = _find_repo_book(demo_repo, book_id=bid, title=raw_title, external_id=eid)
+        if demo_found is not None:
+            removed_info = {
+                "book_id": demo_found["id"],
+                "external_id": str(demo_found.get("external_book_id") or eid),
+                "title": str(demo_found.get("title_clean") or demo_found.get("title") or raw_title),
+                "author": str(demo_found.get("author") or ""),
+                "source_mode": "demo",
+                "deleted_from_db": False,
+            }
+            add_ignored_book(
+                demo_paths,
+                external_id=removed_info["external_id"],
+                title=removed_info["title"],
+                book_id=removed_info["book_id"],
+                author=removed_info["author"],
                 source_mode="demo",
             )
-            demo_repo.delete_book(demo_found["id"])
             payload = _load_payload(home_override, fetch_online=False)
             return {"ok": True, "data": {**payload, "removed": removed_info}}
 
+    if bid:
+        return {"ok": False, "status": 404, "error": f"未找到指定书籍：{bid}"}
+
     if raw_title or eid:
         removed_info = {
-            "book_id": bid,
+            "book_id": "",
             "external_id": eid,
             "title": raw_title,
             "author": "",
-            "source_mode": "library",
+            "source_mode": "ignore_rule",
             "deleted_from_db": False,
         }
         add_ignored_book(
             paths,
             external_id=eid,
             title=raw_title,
-            book_id=bid,
-            source_mode="library",
+            book_id="",
+            source_mode="ignore_rule",
         )
         payload = _load_payload(home_override, fetch_online=False)
         return {"ok": True, "data": {**payload, "removed": removed_info}}
@@ -230,17 +248,47 @@ def _handle_restore_book(
     restore_all: bool = False,
 ) -> dict[str, Any]:
     paths = get_app_paths(home_override, demo=False)
-    if restore_all:
-        clear_ignored_books(paths)
+    cfg = load_app_config(paths)
+    vault_raw = str((cfg.get("exporters") or {}).get("obsidian_vault") or "").strip()
+    has_vault = bool(vault_raw and Path(vault_raw).expanduser().resolve().is_dir())
+    has_real_books = bool(paths.db_file.is_file() and LibraryRepository(Database(paths.db_file)).list_books())
+    ignored_books = normalize_ignored_books(cfg.get("ignored_books"))
+    has_removed_real_books = any(
+        entry.get("source_mode") == "library" for entry in ignored_books.get("entries", [])
+    )
+    in_demo_mode = not has_vault and not has_real_books and not has_removed_real_books
+
+    if not restore_all and not (
+        str(book_id or "").strip() or str(title or "").strip() or str(external_id or "").strip()
+    ):
+        return {"ok": False, "status": 400, "error": "请提供 book_id、title、external_id 或传入 --all。"}
+
+    if in_demo_mode:
+        demo_paths = get_app_paths(home_override, demo=True)
+        if restore_all:
+            clear_ignored_books(demo_paths)
+        else:
+            remove_ignored_book(
+                demo_paths,
+                external_id=external_id,
+                title=title,
+                book_id=book_id,
+            )
+        if demo_paths.db_file.is_file():
+            demo_repo = LibraryRepository(Database(demo_paths.db_file))
+            if len(demo_repo.list_books()) < 5:
+                seed_demo_library(demo_repo, force_reset=True)
     else:
-        if not (str(book_id or "").strip() or str(title or "").strip() or str(external_id or "").strip()):
-            return {"ok": False, "status": 400, "error": "请提供 book_id、title、external_id 或传入 --all。"}
-        remove_ignored_book(
-            paths,
-            external_id=external_id,
-            title=title,
-            book_id=book_id,
-        )
+        if restore_all:
+            clear_ignored_books(paths)
+        else:
+            remove_ignored_book(
+                paths,
+                external_id=external_id,
+                title=title,
+                book_id=book_id,
+            )
+
     payload = _load_payload(home_override, fetch_online=False)
     return {"ok": True, "data": payload}
 

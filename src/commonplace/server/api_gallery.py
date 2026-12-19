@@ -15,6 +15,7 @@ from ..config import (
     remove_ignored_book,
     save_app_config,
 )
+from ..demo import seed_demo_library
 from ..gallery import (
     build_gallery_from_repo,
     build_gallery_from_vault,
@@ -111,17 +112,17 @@ def remove_gallery_book(
     external_id: str = Query(default=""),
     rt: AppRuntime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    """移出书架：library 模式删除数据库记录并写入忽略列表；vault 模式仅写入忽略列表，绝不删除原 Markdown 文件。"""
+    """移出书架：正式本地书库模式删除数据库记录并写入忽略列表；vault 与示例书房模式仅写入忽略列表以便随时恢复。"""
     vault = _resolve_active_vault(rt)
     if vault is not None:
         ref = find_vault_book_ref(vault, book_id=book_id, title=title, external_id=external_id)
-        if ref is None and not (title.strip() or external_id.strip()):
+        if ref is None:
             raise HTTPException(status_code=404, detail=f"未在当前目录找到指定书籍：{book_id}")
         removed_info = {
-            "book_id": ref["book_id"] if ref else book_id,
-            "external_id": ref["external_id"] if ref else external_id.strip(),
-            "title": ref["title"] if ref else title.strip(),
-            "author": ref["author"] if ref else "",
+            "book_id": ref["book_id"],
+            "external_id": ref["external_id"],
+            "title": ref["title"],
+            "author": ref["author"],
             "source_mode": "vault",
             "deleted_from_db": False,
         }
@@ -137,13 +138,14 @@ def remove_gallery_book(
         book = rt.repo.get_book(book_id)
         if not book:
             raise HTTPException(status_code=404, detail=f"未找到指定书籍：{book_id}")
+        mode_tag = "demo" if rt.demo_mode else "library"
         removed_info = {
             "book_id": book["id"],
             "external_id": str(book.get("external_book_id") or external_id.strip()),
             "title": str(book.get("title_clean") or book.get("title") or title.strip()),
             "author": str(book.get("author") or ""),
-            "source_mode": "library",
-            "deleted_from_db": True,
+            "source_mode": mode_tag,
+            "deleted_from_db": not rt.demo_mode,
         }
         add_ignored_book(
             rt.paths,
@@ -151,9 +153,10 @@ def remove_gallery_book(
             title=removed_info["title"],
             book_id=removed_info["book_id"],
             author=removed_info["author"],
-            source_mode="library",
+            source_mode=mode_tag,
         )
-        rt.repo.delete_book(book["id"])
+        if not rt.demo_mode:
+            rt.repo.delete_book(book["id"])
 
     payload = _load_gallery_payload(rt, fetch_online=False)
     return {"ok": True, "removed": removed_info, **payload}
@@ -164,7 +167,7 @@ def restore_gallery_book(
     body: RestoreBookRequest,
     rt: AppRuntime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    """从忽略列表恢复书目（vault 模式立即重现；library 模式解除忽略限制以便重新同步）。"""
+    """从忽略列表恢复书目（vault 与示例书房模式立即重现；正式本地书库模式解除忽略限制以便重新同步）。"""
     if body.all:
         clear_ignored_books(rt.paths)
     else:
@@ -176,6 +179,8 @@ def restore_gallery_book(
             title=body.title,
             book_id=body.book_id,
         )
+    if rt.demo_mode and _resolve_active_vault(rt) is None and len(rt.repo.list_books()) < 5:
+        seed_demo_library(rt.repo, force_reset=True)
     payload = _load_gallery_payload(rt, fetch_online=False)
     return {"ok": True, **payload}
 

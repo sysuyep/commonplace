@@ -6,6 +6,8 @@ import copy
 import json
 import os
 import re
+import shutil
+import sqlite3
 import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -75,6 +77,64 @@ class AppPaths:
             directory.mkdir(parents=True, exist_ok=True)
 
 
+_HOME_INIT_FILES = ("library.db", "config.json", "providers.json")
+
+
+def _has_initialized_home_files(home_dir: Path) -> bool:
+    return any((home_dir / name).is_file() for name in _HOME_INIT_FILES)
+
+
+def _db_has_any_books(db_file: Path) -> bool:
+    if not db_file.is_file():
+        return False
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(f"file:{db_file}?mode=ro", uri=True)
+        row = conn.execute("SELECT 1 FROM books LIMIT 1").fetchone()
+        return row is not None
+    except sqlite3.Error:
+        return False
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _config_has_user_state(config_file: Path) -> bool:
+    if not config_file.is_file():
+        return False
+    try:
+        stored = json.loads(config_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(stored, dict):
+        return False
+    if stored.get("migrated_from_legacy"):
+        return True
+    exporters = stored.get("exporters") or {}
+    if isinstance(exporters, dict):
+        for key in (
+            "obsidian_vault",
+            "notion_token",
+            "notion_books_db_id",
+            "notion_topics_db_id",
+            "flomo_webhook_url",
+        ):
+            if str(exporters.get(key) or "").strip():
+                return True
+    llm = stored.get("llm") or {}
+    if isinstance(llm, dict) and str(llm.get("api_key") or "").strip():
+        return True
+    weread = stored.get("weread") or {}
+    if isinstance(weread, dict) and str(weread.get("api_key") or "").strip():
+        return True
+    ignored = normalize_ignored_books(stored.get("ignored_books"))
+    return bool(ignored["entries"] or ignored["external_ids"] or ignored["titles"])
+
+
+def _has_real_user_state(home_dir: Path) -> bool:
+    return _db_has_any_books(home_dir / "library.db") or _config_has_user_state(home_dir / "config.json")
+
+
 def resolve_home_dir(override: str | Path | None = None, *, demo: bool = False) -> Path:
     if override is not None:
         base = Path(override).expanduser().resolve()
@@ -88,8 +148,136 @@ def resolve_home_dir(override: str | Path | None = None, *, demo: bool = False) 
         else:
             primary = (Path.home() / ".commonplace").resolve()
             legacy = (Path.home() / ".reading-synthesis").resolve()
-            base = legacy if (not primary.exists() and legacy.exists()) else primary
+            use_legacy = False
+            if legacy.exists() and _has_initialized_home_files(legacy):
+                if not _has_initialized_home_files(primary):
+                    use_legacy = True
+                elif not _has_real_user_state(primary) and _has_real_user_state(legacy):
+                    use_legacy = True
+            base = legacy if use_legacy else primary
     return base / "demo" if demo and base.name != "demo" else base
+
+
+def migrate_legacy_home(
+    primary: str | Path | None = None,
+    legacy: str | Path | None = None,
+) -> dict[str, Any]:
+    """将旧版 ~/.reading-synthesis 无损迁移合并至 ~/.commonplace（保留旧目录作为备份，不覆盖目标中已有的新缓存）。"""
+    primary_dir = Path(primary).expanduser().resolve() if primary is not None else (Path.home() / ".commonplace").resolve()
+    legacy_dir = Path(legacy).expanduser().resolve() if legacy is not None else (Path.home() / ".reading-synthesis").resolve()
+
+    if not legacy_dir.exists() or not _has_initialized_home_files(legacy_dir):
+        return {
+            "migrated": False,
+            "reason": "no_legacy_data",
+            "primary": str(primary_dir),
+            "legacy": str(legacy_dir),
+        }
+
+    if _has_real_user_state(primary_dir):
+        return {
+            "migrated": False,
+            "reason": "primary_already_initialized",
+            "primary": str(primary_dir),
+            "legacy": str(legacy_dir),
+        }
+
+    primary_dir.mkdir(parents=True, exist_ok=True)
+    for sub in ("cache/books", "uploads", "exports"):
+        (primary_dir / sub).mkdir(parents=True, exist_ok=True)
+
+    migrated_db = False
+    book_count = 0
+    legacy_db = legacy_dir / "library.db"
+    primary_db = primary_dir / "library.db"
+    if legacy_db.is_file() and (not primary_db.is_file() or not _db_has_any_books(primary_db)):
+        tmp_db = primary_dir / "library.db.migrating"
+        if tmp_db.exists():
+            tmp_db.unlink()
+        src_conn: sqlite3.Connection | None = None
+        dst_conn: sqlite3.Connection | None = None
+        try:
+            src_conn = sqlite3.connect(str(legacy_db))
+            dst_conn = sqlite3.connect(str(tmp_db))
+            src_conn.backup(dst_conn)
+            integrity = dst_conn.execute("PRAGMA integrity_check").fetchone()
+            if not integrity or integrity[0] != "ok":
+                raise RuntimeError(f"迁移数据库完整性校验失败：{integrity}")
+            row = dst_conn.execute("SELECT COUNT(*) FROM books").fetchone()
+            book_count = int(row[0]) if row else 0
+        except Exception:
+            if dst_conn is not None:
+                dst_conn.close()
+                dst_conn = None
+            if tmp_db.exists():
+                tmp_db.unlink()
+            raise
+        finally:
+            if src_conn is not None:
+                src_conn.close()
+            if dst_conn is not None:
+                dst_conn.close()
+
+        for sidecar in (
+            primary_dir / "library.db-wal",
+            primary_dir / "library.db-shm",
+        ):
+            if sidecar.exists():
+                sidecar.unlink()
+        tmp_db.replace(primary_db)
+        migrated_db = True
+
+    legacy_cfg = legacy_dir / "config.json"
+    primary_cfg = primary_dir / "config.json"
+    merged_cfg = copy.deepcopy(DEFAULT_APP_CONFIG)
+    if legacy_cfg.is_file():
+        try:
+            stored_legacy = json.loads(legacy_cfg.read_text(encoding="utf-8"))
+            if isinstance(stored_legacy, dict):
+                merged_cfg = _deep_merge(merged_cfg, stored_legacy)
+        except (OSError, ValueError):
+            pass
+    merged_cfg["migrated_from_legacy"] = True
+    merged_cfg["migrated_at"] = datetime.now(timezone.utc).isoformat()
+    _safe_write_json(primary_cfg, merged_cfg, private=True)
+
+    legacy_providers = legacy_dir / "providers.json"
+    primary_providers = primary_dir / "providers.json"
+    if legacy_providers.is_file() and not primary_providers.is_file():
+        shutil.copy2(legacy_providers, primary_providers)
+        try:
+            os.chmod(primary_providers, 0o600)
+        except OSError:
+            pass
+
+    copied_files = 0
+    preserved_existing_files = 0
+    for sub_name in ("cache", "exports", "uploads"):
+        src_root = legacy_dir / sub_name
+        if not src_root.is_dir():
+            continue
+        dst_root = primary_dir / sub_name
+        for src_path in src_root.rglob("*"):
+            if not src_path.is_file():
+                continue
+            rel = src_path.relative_to(src_root)
+            dst_path = dst_root / rel
+            if dst_path.exists():
+                preserved_existing_files += 1
+                continue
+            dst_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_path, dst_path)
+            copied_files += 1
+
+    return {
+        "migrated": True,
+        "primary": str(primary_dir),
+        "legacy": str(legacy_dir),
+        "migrated_db": migrated_db,
+        "book_count": book_count,
+        "copied_files": copied_files,
+        "preserved_existing_files": preserved_existing_files,
+    }
 
 
 def get_app_paths(override: str | Path | None = None, *, demo: bool = False) -> AppPaths:

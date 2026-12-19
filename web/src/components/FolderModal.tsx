@@ -62,6 +62,7 @@ export function FolderModal({
   };
 
   const isVault = sourceMode === "vault";
+  const canRestoreImmediately = isVault || Boolean(demoMode);
   const isBusy = saving || Boolean(restoringKey);
 
   return (
@@ -153,10 +154,10 @@ export function FolderModal({
           </form>
 
           {ignoredEntries.length > 0 ? (
-            <section className="modal-ignored-section" aria-label={isVault ? "已隐藏书目管理" : "已移出书目管理"}>
+            <section className="modal-ignored-section" aria-label={canRestoreImmediately ? "已隐藏书目管理" : "已移出书目管理"}>
               <div className="modal-ignored-head">
                 <div className="modal-ignored-title">
-                  <span>{isVault ? "已隐藏书目" : "已移出书目"}</span>
+                  <span>{canRestoreImmediately ? "已隐藏书目" : "已移出书目"}</span>
                   <span className="modal-ignored-count tabular">{ignoredEntries.length}</span>
                 </div>
                 {ignoredEntries.length > 1 ? (
@@ -168,7 +169,7 @@ export function FolderModal({
                   >
                     {restoringKey === "__all__"
                       ? "处理中..."
-                      : isVault
+                      : canRestoreImmediately
                         ? "全部恢复"
                         : "全部解除忽略"}
                   </button>
@@ -177,7 +178,9 @@ export function FolderModal({
               <p className="modal-ignored-hint">
                 {isVault
                   ? "隐藏仅影响书架展示，不改动本地笔记文件；恢复后立即重新显示。"
-                  : "移出后的书目在后续同步时不会自动重新导入；解除忽略后，下次同步可重新导入。"}
+                  : demoMode
+                    ? "隐藏仅影响示例书房展示；恢复后立即重新显示。"
+                    : "移出后的书目在后续同步时不会自动重新导入；解除忽略后，下次同步可重新导入。"}
               </p>
               <ul className="modal-ignored-list">
                 {ignoredEntries.map((entry) => {
@@ -197,7 +200,7 @@ export function FolderModal({
                         disabled={Boolean(restoringKey)}
                         onClick={() => void onRestoreEntry(entry)}
                       >
-                        {rowBusy ? "处理中..." : isVault ? "恢复显示" : "解除忽略"}
+                        {rowBusy ? "处理中..." : canRestoreImmediately ? "恢复显示" : "解除忽略"}
                       </button>
                     </li>
                   );

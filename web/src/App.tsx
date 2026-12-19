@@ -2187,13 +2187,13 @@ export function App() {
         externalId: book.external_book_id || "",
       });
       applyPayload(payload);
-      const isVault = payload.source_mode === "vault";
+      const canRestoreImmediately = payload.source_mode === "vault" || Boolean(payload.demo_mode);
       showToast(
         {
-          message: isVault
+          message: canRestoreImmediately
             ? `已隐藏《${book.title}》（可在右上角书库设置中恢复）`
             : `已移出《${book.title}》（可在右上角书库设置中解除忽略）`,
-          undoLabel: isVault ? "撤销" : "解除忽略",
+          undoLabel: canRestoreImmediately ? "撤销" : "解除忽略",
           onUndo: () => {
             void (async () => {
               try {
@@ -2203,8 +2203,9 @@ export function App() {
                   externalId: book.external_book_id || "",
                 });
                 applyPayload(restored);
+                const restoredInstant = restored.source_mode === "vault" || Boolean(restored.demo_mode);
                 showToast({
-                  message: isVault
+                  message: restoredInstant
                     ? `已恢复显示《${book.title}》`
                     : `已解除《${book.title}》忽略，下次同步时可重新导入`,
                 });
@@ -2239,11 +2240,11 @@ export function App() {
         externalId: entry.external_id,
       });
       applyPayload(payload);
+      const canRestoreImmediately = payload.source_mode === "vault" || Boolean(payload.demo_mode);
       showToast({
-        message:
-          payload.source_mode === "vault"
-            ? `已恢复显示《${entry.title}》`
-            : `已解除《${entry.title}》忽略，下次同步时可重新导入`,
+        message: canRestoreImmediately
+          ? `已恢复显示《${entry.title}》`
+          : `已解除《${entry.title}》忽略，下次同步时可重新导入`,
       });
     } catch (err) {
       showToast({
@@ -2259,11 +2260,11 @@ export function App() {
     try {
       const payload = await restoreGalleryBook({ all: true });
       applyPayload(payload);
+      const canRestoreImmediately = payload.source_mode === "vault" || Boolean(payload.demo_mode);
       showToast({
-        message:
-          payload.source_mode === "vault"
-            ? "已恢复全部隐藏书目"
-            : "已清空忽略名单，下次同步时可重新导入",
+        message: canRestoreImmediately
+          ? "已恢复全部隐藏书目"
+          : "已清空忽略名单，下次同步时可重新导入",
       });
     } catch (err) {
       showToast({
@@ -2302,7 +2303,9 @@ export function App() {
                 className="btn-secondary"
                 onClick={() => void handleRestoreAllIgnored()}
               >
-                恢复已移出（{ignoredCount}）
+                {data?.source_mode === "vault" || Boolean(data?.demo_mode)
+                  ? `恢复已隐藏（${ignoredCount}）`
+                  : `清空忽略名单（${ignoredCount}）`}
               </button>
             ) : null}
           </div>

@@ -1504,4 +1504,167 @@ def test_cover_true_color_watermark_meaningful_summary_and_empty_author(tmp_path
     assert "mix-blend-mode" not in wm_css_block
 
 
+def test_resolve_home_dir_resists_partial_cache_and_empty_stub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """当 ~/.reading-synthesis 存有真实书库时，~/.commonplace 仅含缓存目录或空库存根绝不抢占目录。"""
+    from commonplace.config import get_app_paths, resolve_home_dir, save_app_config
+    from commonplace.storage import Database, LibraryRepository
+
+    fake_home = tmp_path / "user_home"
+    fake_home.mkdir()
+    monkeypatch.delenv("COMMONPLACE_HOME", raising=False)
+    monkeypatch.delenv("READING_SYNTHESIS_HOME", raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+
+    legacy = fake_home / ".reading-synthesis"
+    legacy_paths = get_app_paths(legacy, demo=False)
+    legacy_repo = LibraryRepository(Database(legacy_paths.db_file))
+    legacy_repo.upsert_book({"id": "b_real_1", "title": "真实书籍一", "title_clean": "真实书籍一", "author": "作者甲"})
+    save_app_config(
+        legacy_paths,
+        {
+            "ignored_books": {
+                "external_ids": ["999"],
+                "titles": ["已忽略书"],
+                "entries": [{"book_id": "old_1", "external_id": "999", "title": "已忽略书", "source_mode": "library"}],
+            }
+        },
+    )
+
+    # 1. 仅在 ~/.commonplace 下产生 cache/ 子目录时，仍必须解析到 ~/.reading-synthesis
+    primary = fake_home / ".commonplace"
+    (primary / "cache" / "41598972").mkdir(parents=True)
+    (primary / "cache" / "41598972" / "context.md").write_text("# 新缓存\n", encoding="utf-8")
+    assert resolve_home_dir() == legacy.resolve()
+
+    # 2. 即便 ~/.commonplace 已被旧版误建出 0 书空库与默认空配置，仍必须回退到真实 ~/.reading-synthesis
+    primary_paths = get_app_paths(primary, demo=False)
+    LibraryRepository(Database(primary_paths.db_file))
+    save_app_config(primary_paths, {})
+    assert resolve_home_dir() == legacy.resolve()
+
+
+def test_migrate_legacy_home_lossless_and_idempotent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """无损迁移 ~/.reading-synthesis 至 ~/.commonplace：保留已有新缓存、补齐旧封面、校验数据库完整性、不回跳备份目录。"""
+    import sqlite3
+
+    from commonplace.config import (
+        clear_ignored_books,
+        get_app_paths,
+        load_app_config,
+        migrate_legacy_home,
+        resolve_home_dir,
+        save_app_config,
+    )
+    from commonplace.storage import Database, LibraryRepository
+
+    fake_home = tmp_path / "migrate_home"
+    fake_home.mkdir()
+    monkeypatch.delenv("COMMONPLACE_HOME", raising=False)
+    monkeypatch.delenv("READING_SYNTHESIS_HOME", raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+
+    legacy = fake_home / ".reading-synthesis"
+    legacy_paths = get_app_paths(legacy, demo=False)
+    legacy_repo = LibraryRepository(Database(legacy_paths.db_file))
+    legacy_repo.upsert_book({"id": "b1", "title": "书目一", "title_clean": "书目一", "author": "作者一"})
+    legacy_repo.upsert_book({"id": "b2", "title": "书目二", "title_clean": "书目二", "author": "作者二"})
+    save_app_config(
+        legacy_paths,
+        {
+            "ignored_books": {
+                "external_ids": ["1001"],
+                "titles": ["旧忽略书"],
+                "entries": [{"book_id": "old_b", "external_id": "1001", "title": "旧忽略书", "source_mode": "library"}],
+            }
+        },
+    )
+    (legacy / "cache" / "covers").mkdir(parents=True, exist_ok=True)
+    (legacy / "cache" / "covers" / "book1.jpg").write_bytes(b"real-cover-bytes")
+    (legacy / "exports" / "demo.md").write_text("# 导出笔记\n", encoding="utf-8")
+
+    # 模拟冲突现场：~/.commonplace 已有新书缓存 + 误建的 0 书空库与默认空配置
+    primary = fake_home / ".commonplace"
+    primary_paths = get_app_paths(primary, demo=False)
+    LibraryRepository(Database(primary_paths.db_file))
+    save_app_config(primary_paths, {})
+    new_cache_file = primary / "cache" / "41598972" / "context.md"
+    new_cache_file.parent.mkdir(parents=True, exist_ok=True)
+    new_cache_file.write_text("# 新缓存不可覆盖\n", encoding="utf-8")
+    (primary / "cache" / "covers").mkdir(parents=True, exist_ok=True)
+    (primary / "cache" / "covers" / "book1.jpg").write_bytes(b"keep-existing")
+
+    res = migrate_legacy_home(primary, legacy)
+    assert res["migrated"] is True
+    assert res["migrated_db"] is True
+    assert res["book_count"] == 2
+    assert res["copied_files"] >= 1
+    assert res["preserved_existing_files"] >= 1
+
+    # 校验新库数据与完整性
+    conn = sqlite3.connect(str(primary / "library.db"))
+    try:
+        assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert conn.execute("SELECT COUNT(*) FROM books").fetchone()[0] == 2
+    finally:
+        conn.close()
+
+    # 校验配置、已有新缓存与旧导出文件均完好
+    migrated_cfg = load_app_config(get_app_paths(primary, demo=False))
+    assert migrated_cfg.get("migrated_from_legacy") is True
+    assert "旧忽略书" in migrated_cfg["ignored_books"]["titles"]
+    assert new_cache_file.read_text(encoding="utf-8") == "# 新缓存不可覆盖\n"
+    assert (primary / "cache" / "covers" / "book1.jpg").read_bytes() == b"keep-existing"
+    assert (primary / "exports" / "demo.md").read_text(encoding="utf-8") == "# 导出笔记\n"
+    # 旧目录完整保留作备份
+    assert (legacy / "library.db").is_file()
+
+    # 幂等：再次迁移不重复覆盖
+    res_again = migrate_legacy_home(primary, legacy)
+    assert res_again["migrated"] is False
+    assert res_again["reason"] == "primary_already_initialized"
+
+    # 解析目录指向新目录；即使后续清空新目录书目与忽略名单，也不会回跳到旧备份目录
+    assert resolve_home_dir() == primary.resolve()
+    primary_repo = LibraryRepository(Database(primary / "library.db"))
+    for b in primary_repo.list_books():
+        primary_repo.delete_book(b["id"])
+    clear_ignored_books(get_app_paths(primary, demo=False))
+    assert resolve_home_dir() == primary.resolve()
+
+
+def test_api_gallery_remove_missing_book_returns_404_and_demo_restore(tmp_path: Path) -> None:
+    """移出不存在的 book_id（即使携带 title/external_id）必须返回 404 且不污染 ignored_books；示例书房移出后可恢复全部 5 册。"""
+    # 1. Vault 模式：不存在的 book_id 即使传入 title/external_id 也返回 404
+    vault = _create_sample_vault(tmp_path / "vault_404")
+    app_vault = create_app(home_override=tmp_path / "home_vault", demo=False, vault_dir=vault)
+    client_vault = TestClient(app_vault)
+    missing_v = client_vault.delete(
+        "/api/v1/gallery/books/nonexistent_book_id",
+        params={"title": "幽灵书目", "external_id": "ext_ghost"},
+    )
+    assert missing_v.status_code == 404
+    assert app_vault.state.runtime.config()["ignored_books"]["entries"] == []
+
+    # 2. 示例书房模式：移出 1 册后仅隐藏，恢复后立即重现全部 5 册
+    app_demo = create_app(home_override=tmp_path / "home_demo", demo=True)
+    client_demo = TestClient(app_demo)
+    initial = client_demo.get("/api/v1/gallery").json()
+    assert initial["demo_mode"] is True
+    assert len(initial["books"]) == 5
+    target = initial["books"][0]
+
+    rem = client_demo.delete(
+        f"/api/v1/gallery/books/{target['id']}",
+        params={"title": target["title"]},
+    )
+    assert rem.status_code == 200
+    assert rem.json()["removed"]["deleted_from_db"] is False
+    assert len(rem.json()["books"]) == 4
+
+    restored = client_demo.post("/api/v1/gallery/books/restore", json={"book_id": target["id"], "title": target["title"]})
+    assert restored.status_code == 200
+    assert len(restored.json()["books"]) == 5
+
+
+
 

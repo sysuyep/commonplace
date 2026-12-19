@@ -115,16 +115,61 @@ function expandHomePath(raw) {
   return s;
 }
 
-function resolveHomeDir(homeOverride = '') {
+const HOME_INIT_FILES = ['library.db', 'config.json', 'providers.json'];
+
+function hasInitializedHomeFiles(dir) {
+  return HOME_INIT_FILES.some((name) => existsSync(path.join(dir, name)));
+}
+
+function configHasUserState(configPath) {
+  if (!existsSync(configPath)) return false;
+  try {
+    const stored = JSON.parse(readFileSync(configPath, 'utf8'));
+    if (!stored || typeof stored !== 'object') return false;
+    if (stored.migrated_from_legacy) return true;
+    const exporters = stored.exporters || {};
+    for (const key of [
+      'obsidian_vault',
+      'notion_token',
+      'notion_books_db_id',
+      'notion_topics_db_id',
+      'flomo_webhook_url',
+    ]) {
+      if (String(exporters?.[key] || '').trim()) return true;
+    }
+    if (String(stored.llm?.api_key || '').trim()) return true;
+    if (String(stored.weread?.api_key || '').trim()) return true;
+    const ignored = stored.ignored_books || {};
+    return Boolean(
+      (ignored.entries && ignored.entries.length) ||
+        (ignored.external_ids && ignored.external_ids.length) ||
+        (ignored.titles && ignored.titles.length)
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function resolveHomeDir(homeOverride = '', { homeBase = os.homedir() } = {}) {
   const override = expandHomePath(homeOverride);
   if (override) return path.resolve(override);
   const envHome = expandHomePath(
     process.env.COMMONPLACE_HOME || process.env.READING_SYNTHESIS_HOME || ''
   );
   if (envHome) return path.resolve(envHome);
-  const primary = path.resolve(path.join(os.homedir(), '.commonplace'));
-  const legacy = path.resolve(path.join(os.homedir(), '.reading-synthesis'));
-  return !existsSync(primary) && existsSync(legacy) ? legacy : primary;
+  const primary = path.resolve(path.join(homeBase, '.commonplace'));
+  const legacy = path.resolve(path.join(homeBase, '.reading-synthesis'));
+  if (existsSync(legacy) && hasInitializedHomeFiles(legacy)) {
+    if (!hasInitializedHomeFiles(primary)) return legacy;
+    if (
+      !existsSync(path.join(primary, 'library.db')) &&
+      !configHasUserState(path.join(primary, 'config.json')) &&
+      configHasUserState(path.join(legacy, 'config.json'))
+    ) {
+      return legacy;
+    }
+  }
+  return primary;
 }
 
 function resolvePythonBin(config = {}) {
@@ -158,13 +203,15 @@ export async function computeSourceStamp(homeOverride = '') {
   const configPath = path.join(homeDir, 'config.json');
   const dbPath = path.join(homeDir, 'library.db');
   const walPath = path.join(homeDir, 'library.db-wal');
+  const demoConfigPath = path.join(homeDir, 'demo', 'config.json');
   const demoDbPath = path.join(homeDir, 'demo', 'library.db');
   const demoWalPath = path.join(homeDir, 'demo', 'library.db-wal');
 
-  const [configSig, dbSig, walSig, demoDbSig, demoWalSig] = await Promise.all([
+  const [configSig, dbSig, walSig, demoCfgSig, demoDbSig, demoWalSig] = await Promise.all([
     statSignature(configPath),
     statSignature(dbPath),
     statSignature(walPath),
+    statSignature(demoConfigPath),
     statSignature(demoDbPath),
     statSignature(demoWalPath),
   ]);
@@ -174,15 +221,41 @@ export async function computeSourceStamp(homeOverride = '') {
     `cfg=${configSig}`,
     `db=${dbSig}`,
     `wal=${walSig}`,
+    `demo_cfg=${demoCfgSig}`,
     `demo_db=${demoDbSig}`,
     `demo_wal=${demoWalSig}`,
   ];
+
+  // 未显式指定 home 覆盖且新旧目录并存时，同步侦测另一侧目录核心文件变动，避免桥接回退后缓存失步
+  let siblingDir = '';
+  if (!expandHomePath(homeOverride) && !expandHomePath(process.env.COMMONPLACE_HOME || process.env.READING_SYNTHESIS_HOME || '')) {
+    const primary = path.resolve(path.join(os.homedir(), '.commonplace'));
+    const legacy = path.resolve(path.join(os.homedir(), '.reading-synthesis'));
+    const sibling = homeDir === primary ? legacy : primary;
+    if (existsSync(sibling)) {
+      siblingDir = sibling;
+      const [sibCfg, sibDb, sibWal] = await Promise.all([
+        statSignature(path.join(sibling, 'config.json')),
+        statSignature(path.join(sibling, 'library.db')),
+        statSignature(path.join(sibling, 'library.db-wal')),
+      ]);
+      parts.push(`sib=${sibling}`, `sib_cfg=${sibCfg}`, `sib_db=${sibDb}`, `sib_wal=${sibWal}`);
+    }
+  }
 
   let vaultRaw = '';
   if (configSig !== 'missing') {
     try {
       const cfg = JSON.parse(await fs.readFile(configPath, 'utf8'));
       vaultRaw = String(cfg?.exporters?.obsidian_vault || '').trim();
+    } catch {
+      vaultRaw = '';
+    }
+  }
+  if (!vaultRaw && siblingDir && existsSync(path.join(siblingDir, 'config.json'))) {
+    try {
+      const sibCfg = JSON.parse(await fs.readFile(path.join(siblingDir, 'config.json'), 'utf8'));
+      vaultRaw = String(sibCfg?.exporters?.obsidian_vault || '').trim();
     } catch {
       vaultRaw = '';
     }

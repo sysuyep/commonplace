@@ -84,6 +84,14 @@ else
   mkdir -p "$HOME/.local/bin"
   ln -sfn "${VENV_DIR}/bin/commonplace" "$HOME/.local/bin/commonplace"
   echo "[CLI] 已安装命令: $HOME/.local/bin/commonplace"
+  if [ -d "$HOME/.reading-synthesis" ]; then
+    "${VENV_DIR}/bin/python" -c '
+from commonplace.config import migrate_legacy_home
+res = migrate_legacy_home()
+if res.get("migrated"):
+    print(f"[数据迁移] 已将旧版 ~/.reading-synthesis 无损迁移至 ~/.commonplace（书目 {res.get(\"book_count\", 0)} 册，旧目录已保留作备份）")
+'
+  fi
   case ":${PATH}:" in
     *":$HOME/.local/bin:"*) ;;
     *)

@@ -14,6 +14,7 @@ import {
   createReadingSynthesisSkillProvider,
   inject,
   parseSkillMarkdown,
+  resolveHomeDir,
 } from '../index.js';
 import { registerPlugin } from '../scripts/register-dsh.mjs';
 
@@ -505,4 +506,115 @@ test('Root package.json unifies DSH one-click install and bundled Skill provider
   assert.equal(items[0].name, 'commonplace');
   assert.equal(items[0].resourceBase.kind, 'directory');
   assert.equal(items[0].resourceBase.path, REPO_ROOT.split(path.sep).join('/'));
+});
+
+test('DSH remove-book rejects nonexistent book_id with 404 without blanking shelf, and demo restore recovers all 5 books', async () => {
+  const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-rg-bug-repro-'));
+  const { ctx, routes, cleanups } = createMockCordisCtx();
+  try {
+    await apply(ctx, { home: tmpHome });
+    const getRoute = routes.get('/api/reading-gallery/data');
+    const removeRoute = routes.get('/api/reading-gallery/remove-book');
+    const restoreRoute = routes.get('/api/reading-gallery/restore-book');
+
+    // 1. 复现原 bug：当库中不存在该 book_id（即使前端传入了 title 与 external_id），必须返回 404 且绝不污染 ignored_books 或清空书架
+    const missingResp = await removeRoute.fetch(
+      new Request('http://localhost/api/reading-gallery/remove-book', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          book_id: 'stale_book_from_other_db',
+          title: '工作、消费主义和新穷人',
+          external_id: '41598972',
+        }),
+      })
+    );
+    assert.equal(missingResp.status, 404);
+    const missingBody = await missingResp.json();
+    assert.equal(missingBody.ok, false);
+
+    // 确认不会把书架变成 0 册空状态 + 恢复已移出（1）
+    const afterMissing = await (await getRoute.fetch(new Request('http://localhost/api/reading-gallery/data'))).json();
+    assert.equal(afterMissing.data.books.length, 5);
+    assert.equal(afterMissing.data.ignored_books.entries.length, 0);
+
+    // 2. 示例书房中移出 1 册再恢复，必须重新展示全部 5 册
+    const firstDemo = afterMissing.data.books[0];
+    const demoRemResp = await removeRoute.fetch(
+      new Request('http://localhost/api/reading-gallery/remove-book', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ book_id: firstDemo.id, title: firstDemo.title }),
+      })
+    );
+    assert.equal(demoRemResp.status, 200);
+    const demoRemBody = await demoRemResp.json();
+    assert.equal(demoRemBody.data.books.length, 4);
+    assert.equal(demoRemBody.data.removed.deleted_from_db, false);
+    assert.equal(demoRemBody.data.ignored_books.entries.length, 1);
+
+    // 示例书房隐藏记录保存在 demo/config.json，绝不污染正式主目录 config.json
+    const mainCfgPath = path.join(tmpHome, 'config.json');
+    const mainCfgExists = await fs.access(mainCfgPath).then(() => true, () => false);
+    if (mainCfgExists) {
+      const mainCfg = JSON.parse(await fs.readFile(mainCfgPath, 'utf8'));
+      assert.deepEqual(mainCfg.ignored_books?.entries || [], []);
+    }
+
+    const demoRestoreResp = await restoreRoute.fetch(
+      new Request('http://localhost/api/reading-gallery/restore-book', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ all: true }),
+      })
+    );
+    assert.equal(demoRestoreResp.status, 200);
+    const demoRestoreBody = await demoRestoreResp.json();
+    assert.equal(demoRestoreBody.data.books.length, 5);
+    assert.equal(demoRestoreBody.data.ignored_books.entries.length, 0);
+
+    // 3. 通过工具仅按 title 预写忽略规则（无 book_id）时，不应把示例书房变成 0 册空书架
+    const preIgnore = await routes.get('/api/reading-gallery/remove-book').fetch(
+      new Request('http://localhost/api/reading-gallery/remove-book', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ title: '未来不想同步的书' }),
+      })
+    );
+    assert.equal(preIgnore.status, 200);
+    const preIgnoreBody = await preIgnore.json();
+    assert.equal(preIgnoreBody.data.demo_mode, true);
+    assert.equal(preIgnoreBody.data.books.length, 5);
+    assert.equal(preIgnoreBody.data.removed.source_mode, 'ignore_rule');
+  } finally {
+    for (const dispose of cleanups) dispose();
+    await fs.rm(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('resolveHomeDir ignores cache-only .commonplace when .reading-synthesis has initialized files', async () => {
+  const fakeHome = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-rg-home-'));
+  const prevC = process.env.COMMONPLACE_HOME;
+  const prevR = process.env.READING_SYNTHESIS_HOME;
+  delete process.env.COMMONPLACE_HOME;
+  delete process.env.READING_SYNTHESIS_HOME;
+  try {
+    const legacy = path.join(fakeHome, '.reading-synthesis');
+    const primary = path.join(fakeHome, '.commonplace');
+    await fs.mkdir(legacy, { recursive: true });
+    await fs.writeFile(path.join(legacy, 'library.db'), 'fake-db', 'utf8');
+
+    // 仅存在 .commonplace/cache/... 时仍应解析为 .reading-synthesis
+    await fs.mkdir(path.join(primary, 'cache', '41598972'), { recursive: true });
+    await fs.writeFile(path.join(primary, 'cache', '41598972', 'context.md'), '# cache\n', 'utf8');
+    assert.equal(resolveHomeDir('', { homeBase: fakeHome }), path.resolve(legacy));
+
+    // 当 .commonplace 拥有正式初始化文件后，切换至 .commonplace
+    await fs.writeFile(path.join(primary, 'library.db'), 'migrated-db', 'utf8');
+    assert.equal(resolveHomeDir('', { homeBase: fakeHome }), path.resolve(primary));
+  } finally {
+    if (prevC !== undefined) process.env.COMMONPLACE_HOME = prevC;
+    if (prevR !== undefined) process.env.READING_SYNTHESIS_HOME = prevR;
+    await fs.rm(fakeHome, { recursive: true, force: true });
+  }
 });

@@ -833,6 +833,7 @@ function FolderModal({
   if (!open) return null;
 
   const isVault = sourceMode === 'vault';
+  const canRestoreImmediately = isVault || Boolean(demoMode);
   const isBusy = saving || Boolean(restoringKey);
 
   const handleSubmit = async (event) => {
@@ -952,7 +953,7 @@ function FolderModal({
               'section',
               {
                 className: 'modal-ignored-section',
-                'aria-label': isVault ? '已隐藏书目管理' : '已移出书目管理',
+                'aria-label': canRestoreImmediately ? '已隐藏书目管理' : '已移出书目管理',
               },
               h(
                 'div',
@@ -960,7 +961,7 @@ function FolderModal({
                 h(
                   'div',
                   { className: 'modal-ignored-title' },
-                  h('span', null, isVault ? '已隐藏书目' : '已移出书目'),
+                  h('span', null, canRestoreImmediately ? '已隐藏书目' : '已移出书目'),
                   h('span', { className: 'modal-ignored-count tabular' }, ignoredEntries.length)
                 ),
                 ignoredEntries.length > 1
@@ -974,7 +975,7 @@ function FolderModal({
                       },
                       restoringKey === '__all__'
                         ? '处理中...'
-                        : isVault
+                        : canRestoreImmediately
                           ? '全部恢复'
                           : '全部解除忽略'
                     )
@@ -985,7 +986,9 @@ function FolderModal({
                 { className: 'modal-ignored-hint' },
                 isVault
                   ? '隐藏仅影响书架展示，不改动本地笔记文件；恢复后立即重新显示。'
-                  : '移出后的书目在后续同步时不会自动重新导入；解除忽略后，下次同步可重新导入。'
+                  : demoMode
+                    ? '隐藏仅影响示例书房展示；恢复后立即重新显示。'
+                    : '移出后的书目在后续同步时不会自动重新导入；解除忽略后，下次同步可重新导入。'
               ),
               h(
                 'ul',
@@ -1012,7 +1015,7 @@ function FolderModal({
                         disabled: Boolean(restoringKey),
                         onClick: () => void onRestoreEntry(entry),
                       },
-                      rowBusy ? '处理中...' : isVault ? '恢复显示' : '解除忽略'
+                      rowBusy ? '处理中...' : canRestoreImmediately ? '恢复显示' : '解除忽略'
                     )
                   );
                 })
@@ -2460,13 +2463,13 @@ function ReadingGalleryApp({ cssText, icons = {} }) {
         }),
       });
       applyPayload(payload);
-      const isVault = payload.source_mode === 'vault';
+      const canRestoreImmediately = payload.source_mode === 'vault' || Boolean(payload.demo_mode);
       showToast(
         {
-          message: isVault
+          message: canRestoreImmediately
             ? `已隐藏《${book.title}》（可在右上角书库设置中恢复）`
             : `已移出《${book.title}》（可在右上角书库设置中解除忽略）`,
-          undoLabel: isVault ? '撤销' : '解除忽略',
+          undoLabel: canRestoreImmediately ? '撤销' : '解除忽略',
           onUndo: () => {
             void (async () => {
               try {
@@ -2479,8 +2482,9 @@ function ReadingGalleryApp({ cssText, icons = {} }) {
                   }),
                 });
                 applyPayload(restored);
+                const restoredInstant = restored.source_mode === 'vault' || Boolean(restored.demo_mode);
                 showToast({
-                  message: isVault
+                  message: restoredInstant
                     ? `已恢复显示《${book.title}》`
                     : `已解除《${book.title}》忽略，下次同步时可重新导入`,
                 });
@@ -2510,11 +2514,11 @@ function ReadingGalleryApp({ cssText, icons = {} }) {
         }),
       });
       applyPayload(payload);
+      const canRestoreImmediately = payload.source_mode === 'vault' || Boolean(payload.demo_mode);
       showToast({
-        message:
-          payload.source_mode === 'vault'
-            ? `已恢复显示《${entry.title}》`
-            : `已解除《${entry.title}》忽略，下次同步时可重新导入`,
+        message: canRestoreImmediately
+          ? `已恢复显示《${entry.title}》`
+          : `已解除《${entry.title}》忽略，下次同步时可重新导入`,
       });
     } catch (err) {
       showToast({ message: err instanceof Error ? err.message : '恢复失败' });
@@ -2531,11 +2535,11 @@ function ReadingGalleryApp({ cssText, icons = {} }) {
         body: JSON.stringify({ all: true }),
       });
       applyPayload(payload);
+      const canRestoreImmediately = payload.source_mode === 'vault' || Boolean(payload.demo_mode);
       showToast({
-        message:
-          payload.source_mode === 'vault'
-            ? '已恢复全部隐藏书目'
-            : '已清空忽略名单，下次同步时可重新导入',
+        message: canRestoreImmediately
+          ? '已恢复全部隐藏书目'
+          : '已清空忽略名单，下次同步时可重新导入',
       });
     } catch (err) {
       showToast({ message: err instanceof Error ? err.message : '恢复失败' });
@@ -2577,7 +2581,9 @@ function ReadingGalleryApp({ cssText, icons = {} }) {
                   className: 'btn-secondary',
                   onClick: () => void handleRestoreAllIgnored(),
                 },
-                `恢复已移出（${ignoredCount}）`
+                data?.source_mode === 'vault' || Boolean(data?.demo_mode)
+                  ? `恢复已隐藏（${ignoredCount}）`
+                  : `清空忽略名单（${ignoredCount}）`
               )
             : null
         )
