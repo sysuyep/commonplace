@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "reading-synthesis"
 version = "2.0.0"
-description = "个人阅读思考与思想体检引擎：支持多平台划线导入、四级合规语境、跨书思想星图、多书圆桌对话、年度思想体检与多端原生导出。"
+description = "个人深度阅读 AI Skill 与本地阅读看板：支持多平台划线导入、结合原书上下文整理笔记、跨书主题阅读、思辨书单与多工具导出。"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"

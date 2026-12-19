@@ -1,4 +1,4 @@
 interface:
-  display_name: "Reading Synthesis 2.0 深度阅读引擎"
-  short_description: "多平台同步、全文上下文恢复、成人对等深谈、跨书主题阅读、思辨书单与个人阅读馆"
-  default_prompt: "使用 $reading-synthesis 同步并深度剖析我正在读的书，围绕主题开展跨书阅读，或更新个人阅读馆与思辨书单。"
+  display_name: "Reading Synthesis 个人深度阅读"
+  short_description: "多平台划线同步、结合原书深谈、跨书主题阅读、思辨书单与本地阅读看板"
+  default_prompt: "使用 $reading-synthesis 同步并整理我正在读的书，围绕主题开展跨书阅读，或查看和更新个人阅读看板。"
