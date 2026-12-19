@@ -2909,7 +2909,7 @@ function ReadingGalleryApp({ cssText, icons = {} }) {
                 className: `sheet-tab${bookSubTab === 'essay' ? ' active' : ''}`,
                 onClick: () => setBookSubTab('essay'),
               },
-              '整理成稿'
+              '本书内容梳理'
             ),
             h(
               'button',
@@ -2939,7 +2939,7 @@ function ReadingGalleryApp({ cssText, icons = {} }) {
                   ? h(
                       'div',
                       { className: 'hl-empty' },
-                      '本书尚未整理为深度阅读成稿；可切换至「原始划线」浏览全部摘录，或在对话中开始拆解。'
+                      '本书尚未完成内容梳理；可切换至「原始划线」浏览全部摘录，或在对话中开始探讨。'
                     )
                   : null,
                 book.sections.map((sec, idx) =>

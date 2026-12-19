@@ -2960,7 +2960,7 @@ GALLERY_HTML_TEMPLATE = """<!DOCTYPE html>
               ${(book.summary_paras || []).map((p) => `<p class="essay-p">${esc(p)}</p>`).join("")}
             </div>
           ` : ""}
-          ${!(book.sections || []).length ? `<div class="hl-empty">本书尚未整理为深度阅读成稿；可切换至「原始划线」浏览全部摘录，或在对话中开始拆解。</div>` : ""}
+          ${!(book.sections || []).length ? `<div class="hl-empty">本书尚未完成内容梳理；可切换至「原始划线」浏览全部摘录，或在对话中开始探讨。</div>` : ""}
           ${(book.sections || []).map((sec, i) => `
             <article class="essay-section">
               <h2 class="essay-h2">
@@ -3041,7 +3041,7 @@ GALLERY_HTML_TEMPLATE = """<!DOCTYPE html>
             <div class="sheet-body">
               <div class="sheet-tabs" role="tablist" aria-label="单书阅读视图">
                 <button type="button" role="tab" aria-selected="${state.bookSubTab === "essay"}" class="sheet-tab ${state.bookSubTab === "essay" ? "active" : ""}" data-book-sub="essay">
-                  整理成稿
+                  本书内容梳理
                 </button>
                 <button type="button" role="tab" aria-selected="${state.bookSubTab === "highlights"}" class="sheet-tab tabular ${state.bookSubTab === "highlights" ? "active" : ""}" data-book-sub="highlights">
                   原始划线 (${book.highlight_count})
