@@ -198,7 +198,7 @@ def test_cli_subcommands_and_legacy_build_book_links(tmp_path: Path, capsys) -> 
             sys.executable,
             str(script),
             "--config",
-            str(repo_root / "config" / "default-providers.json"),
+            str(repo_root / "src" / "reading_synthesis" / "assets" / "default-providers.json"),
             "--title",
             "穷查理宝典：查理·芒格智慧箴言录（全新增订本）",
             "--author",

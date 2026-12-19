@@ -2,6 +2,8 @@
 
 一套用于个人深度阅读的 Skill 与本地阅读看板（书斋）。
 
+![Reading Synthesis 与书斋介绍](web/overview.jpg)
+
 ## 为什么要做这个 Skill
 
 现在很多人习惯在地铁、通勤路上用微信读书、Kindle 等看电子书。阅读时顺手划线很方便，却很难停下来打字写评论和反思。过一段时间再回头看，虽然书里攒了很多划线和摘录卡片，但往往已经忘了作者原本的论证逻辑和思考路径；只靠翻看一条条孤立的句子，也很难真正触发反思。
@@ -138,4 +140,4 @@ reading-synthesis export <book_id> --target obsidian --out "/path/to/ObsidianVau
 ## 六、隐私与协议
 
 - **本地数据独立存放**：所有个人划线、本地书库、封面缓存与配置文件都保存在你电脑的 `~/.reading-synthesis/` 目录中，与代码完全分开，无云端上传或数据统计。
-- **开源协议**：本项目基于 [MIT License](LICENSE) 开源。
+- **开源协议**：本项目基于 [GNU General Public License v3.0](LICENSE) 开源。

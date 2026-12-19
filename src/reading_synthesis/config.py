@@ -1,4 +1,4 @@
-"""本地私有目录与配置管理（~/.reading-synthesis/，与开源代码物理隔离）。"""
+"""本地私有目录与配置管理（~/.reading-synthesis/，与开源代码独立存放）。"""
 
 from __future__ import annotations
 
@@ -14,17 +14,9 @@ from typing import Any
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = PACKAGE_DIR.parent.parent
-_BUNDLED_DIR = PACKAGE_DIR / "_bundled"
-DEFAULT_PROVIDERS_FILE = (
-    REPO_ROOT / "config" / "default-providers.json"
-    if (REPO_ROOT / "config" / "default-providers.json").is_file()
-    else _BUNDLED_DIR / "default-providers.json"
-)
-DEMO_SEED_FILE = (
-    REPO_ROOT / "demo-data" / "seed_bundle.json"
-    if (REPO_ROOT / "demo-data" / "seed_bundle.json").is_file()
-    else _BUNDLED_DIR / "seed_bundle.json"
-)
+_ASSETS_DIR = PACKAGE_DIR / "assets"
+DEFAULT_PROVIDERS_FILE = _ASSETS_DIR / "default-providers.json"
+DEMO_SEED_FILE = _ASSETS_DIR / "seed_bundle.json"
 
 
 DEFAULT_APP_CONFIG: dict[str, Any] = {

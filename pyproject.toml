@@ -7,7 +7,7 @@ name = "reading-synthesis"
 version = "2.0.0"
 description = "面向个人深度阅读的 Skill 与本地阅读看板：把零散的电子书划线放回原书语境，通过充分对话读懂核心观点，整理为单书笔记、跨书主题阅读与思辨书单。"
 readme = "README.md"
-license = { text = "MIT" }
+license = { text = "GPL-3.0-only" }
 requires-python = ">=3.10"
 authors = [
   { name = "sysuyep" },
@@ -51,8 +51,6 @@ artifacts = [
 ]
 
 [tool.hatch.build.targets.wheel.force-include]
-"config/default-providers.json" = "reading_synthesis/_bundled/default-providers.json"
-"demo-data/seed_bundle.json" = "reading_synthesis/_bundled/seed_bundle.json"
 "scripts/book_ingest.py" = "reading_synthesis/_bundled/scripts/book_ingest.py"
 "scripts/align_weread.py" = "reading_synthesis/_bundled/scripts/align_weread.py"
 

@@ -12,7 +12,13 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlparse
 
-DEFAULT_CONFIG = Path(__file__).resolve().parent.parent / "config" / "default-providers.json"
+DEFAULT_CONFIG = (
+    Path(__file__).resolve().parent.parent
+    / "src"
+    / "reading_synthesis"
+    / "assets"
+    / "default-providers.json"
+)
 TEMPLATE_FIELDS = {"isbn", "isbn10", "isbn13", "title", "title_clean", "author", "publisher"}
 EDITION_PARENS_RE = re.compile(
     r"[\(\（\[【][^)\）\]】]{1,28}(?:版|修订|增订|珍藏|全译|典藏|精装|平装|译本|插图|畅销|套装|Kindle|ebook|edition|revised|updated)[^)\）\]】]*[\)\）\]】]",

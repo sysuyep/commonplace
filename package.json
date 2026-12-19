@@ -3,7 +3,7 @@
   "version": "2.0.0",
   "type": "module",
   "description": "面向个人深度阅读的 Skill 与「书斋」阅读看板（DeepSeek Harness 一键安装即可同时启用看板插件与 reading-synthesis Skill）。",
-  "license": "MIT",
+  "license": "GPL-3.0-only",
   "author": "sysuyep",
   "homepage": "https://github.com/sysuyep/reading-synthesis#readme",
   "repository": {
@@ -39,8 +39,6 @@
     "references",
     "agents",
     "scripts",
-    "config/default-providers.json",
-    "demo-data",
     "src",
     "dsh-plugin/index.js",
     "dsh-plugin/client.js",
