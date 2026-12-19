@@ -2,7 +2,9 @@
 
 一套用于个人深度阅读的 Skill 与本地阅读看板（书斋）。
 
-![Reading Synthesis 与书斋介绍](web/overview.jpg)
+<p align="center">
+  <img src="web/overview.jpg" width="600" alt="Reading Synthesis 与书斋介绍" />
+</p>
 
 ## 为什么要做这个 Skill
 
