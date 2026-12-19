@@ -6,8 +6,7 @@ import base64
 from pathlib import Path
 from typing import Any
 
-import httpx
-
+from .._http import http_request_json
 from ..ingestors.base import evidence_fingerprint, score_ambiguity, stable_hash
 from ..storage.repository import LibraryRepository
 
@@ -46,10 +45,15 @@ def ocr_book_page_via_llm(
         ],
     }
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
-    with httpx.Client(timeout=float(llm_config.get("timeout_seconds", 90))) as client:
-        resp = client.post(f"{base_url}/chat/completions", headers=headers, json=payload)
-        resp.raise_for_status()
-        data = resp.json()
+    resp = http_request_json(
+        "POST",
+        f"{base_url}/chat/completions",
+        headers=headers,
+        payload=payload,
+        timeout=float(llm_config.get("timeout_seconds", 90)),
+    )
+    resp.raise_for_status()
+    data = resp.json()
     return str(data["choices"][0]["message"]["content"]).strip()
 
 

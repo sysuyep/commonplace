@@ -16,8 +16,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-import httpx
-
+from .._http import http_get
 from ..config import PACKAGE_DIR
 
 DEMO_COVERS_DIR = PACKAGE_DIR / "assets" / "demo_covers"
@@ -729,50 +728,49 @@ def _fetch_cover_and_douban_online(
     cache_dir.mkdir(parents=True, exist_ok=True)
     clean = _clean_title_key(title)
     try:
-        with httpx.Client(headers=headers, timeout=8.0, follow_redirects=True) as client:
-            if not cover_path or not book_intro:
-                r = client.get("https://weread.qq.com/web/search/global", params={"keyword": clean})
-                if r.status_code == 200:
-                    books = r.json().get("books") or []
-                    chosen = None
+        if not cover_path or not book_intro:
+            r = http_get("https://weread.qq.com/web/search/global", params={"keyword": clean}, headers=headers, timeout=8.0)
+            if r.status_code == 200:
+                books = r.json().get("books") or []
+                chosen = None
+                author_key = (author or "").split("·")[-1].split()[0] if author else ""
+                for item in books:
+                    bi = item.get("bookInfo") or {}
+                    bt = bi.get("title", "")
+                    ba = bi.get("author", "")
+                    if clean in bt:
+                        chosen = bi
+                        if author_key and author_key in ba:
+                            break
+                if not chosen and books:
+                    chosen = books[0].get("bookInfo") or {}
+                if not book_intro:
+                    cand_intro = str((chosen or {}).get("intro") or "").strip()
+                    if cand_intro:
+                        book_intro = cand_intro
+                raw_cov = (chosen or {}).get("cover") or ""
+                if not cover_path and raw_cov:
+                    for prefix in ("/t9_", "/t6_", "/s_"):
+                        cand = re.sub(r"/[st]\d?_", prefix, raw_cov)
+                        cr = http_get(cand, headers=headers, timeout=8.0)
+                        if cr.status_code == 200 and len(cr.content) > 2500:
+                            cover_out.write_bytes(cr.content)
+                            cover_path = cover_out
+                            break
+        if not douban_url:
+            dr = http_get("https://book.douban.com/j/subject_suggest", params={"q": clean}, headers=headers, timeout=8.0)
+            if dr.status_code == 200 and dr.text.strip().startswith("["):
+                items = dr.json()
+                if items:
                     author_key = (author or "").split("·")[-1].split()[0] if author else ""
-                    for item in books:
-                        bi = item.get("bookInfo") or {}
-                        bt = bi.get("title", "")
-                        ba = bi.get("author", "")
-                        if clean in bt:
-                            chosen = bi
-                            if author_key and author_key in ba:
+                    picked = items[0]
+                    if author_key:
+                        for it in items:
+                            if author_key in str(it.get("author_name") or ""):
+                                picked = it
                                 break
-                    if not chosen and books:
-                        chosen = books[0].get("bookInfo") or {}
-                    if not book_intro:
-                        cand_intro = str((chosen or {}).get("intro") or "").strip()
-                        if cand_intro:
-                            book_intro = cand_intro
-                    raw_cov = (chosen or {}).get("cover") or ""
-                    if not cover_path and raw_cov:
-                        for prefix in ("/t9_", "/t6_", "/s_"):
-                            cand = re.sub(r"/[st]\d?_", prefix, raw_cov)
-                            cr = client.get(cand)
-                            if cr.status_code == 200 and len(cr.content) > 2500:
-                                cover_out.write_bytes(cr.content)
-                                cover_path = cover_out
-                                break
-            if not douban_url:
-                dr = client.get("https://book.douban.com/j/subject_suggest", params={"q": clean})
-                if dr.status_code == 200 and dr.text.strip().startswith("["):
-                    items = dr.json()
-                    if items:
-                        author_key = (author or "").split("·")[-1].split()[0] if author else ""
-                        picked = items[0]
-                        if author_key:
-                            for it in items:
-                                if author_key in str(it.get("author_name") or ""):
-                                    picked = it
-                                    break
-                        if picked.get("url"):
-                            douban_url = str(picked["url"])
+                    if picked.get("url"):
+                        douban_url = str(picked["url"])
     except Exception:
         pass
 
@@ -816,13 +814,12 @@ def cache_cover_from_url(
 
     headers = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"}
     try:
-        with httpx.Client(headers=headers, timeout=timeout, follow_redirects=True) as client:
-            for url in candidates:
-                resp = client.get(url)
-                ctype = (resp.headers.get("content-type") or "").lower()
-                if resp.status_code == 200 and len(resp.content) > 2000 and ("image" in ctype or not ctype):
-                    cover_out.write_bytes(resp.content)
-                    return cover_out
+        for url in candidates:
+            resp = http_get(url, headers=headers, timeout=timeout)
+            ctype = (resp.headers.get("content-type") or "").lower()
+            if resp.status_code == 200 and len(resp.content) > 2000 and ("image" in ctype or not ctype):
+                cover_out.write_bytes(resp.content)
+                return cover_out
     except Exception:
         pass
     return None

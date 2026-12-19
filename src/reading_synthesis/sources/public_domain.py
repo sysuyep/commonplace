@@ -7,8 +7,7 @@ from typing import Any
 from urllib.parse import quote
 from xml.etree import ElementTree as ET
 
-import httpx
-
+from .._http import http_get
 from .title_normalizer import clean_book_title
 
 ATOM_NS = {"atom": "http://www.w3.org/2005/Atom"}
@@ -30,10 +29,9 @@ def search_wikisource_zh(title: str, *, limit: int = 4, timeout: float = 10.0) -
         "utf8": 1,
     }
     try:
-        with httpx.Client(timeout=timeout, headers={"User-Agent": USER_AGENT}) as client:
-            resp = client.get(url, params=params)
-            resp.raise_for_status()
-            data = resp.json()
+        resp = http_get(url, params=params, headers={"User-Agent": USER_AGENT}, timeout=timeout)
+        resp.raise_for_status()
+        data = resp.json()
     except Exception:
         return []
 
@@ -65,10 +63,14 @@ def search_gutendex(title: str, author: str = "", *, limit: int = 4, timeout: fl
     if not query:
         return []
     try:
-        with httpx.Client(timeout=timeout, headers={"User-Agent": USER_AGENT}) as client:
-            resp = client.get("https://gutendex.com/books", params={"search": query})
-            resp.raise_for_status()
-            data = resp.json()
+        resp = http_get(
+            "https://gutendex.com/books",
+            params={"search": query},
+            headers={"User-Agent": USER_AGENT},
+            timeout=timeout,
+        )
+        resp.raise_for_status()
+        data = resp.json()
     except Exception:
         return []
 
@@ -109,11 +111,10 @@ def search_standard_ebooks_opds(title: str, *, limit: int = 3, timeout: float = 
         return []
     url = f"https://standardebooks.org/opds/all?query={quote(query)}"
     try:
-        with httpx.Client(timeout=timeout, headers={"User-Agent": USER_AGENT}, follow_redirects=True) as client:
-            resp = client.get(url)
-            if resp.status_code != 200:
-                return []
-            root = ET.fromstring(resp.text)
+        resp = http_get(url, headers={"User-Agent": USER_AGENT}, timeout=timeout)
+        if resp.status_code != 200:
+            return []
+        root = ET.fromstring(resp.text)
     except Exception:
         return []
 

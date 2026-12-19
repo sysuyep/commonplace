@@ -1,27 +1,34 @@
-"""Word (.docx) 规范文档导出器（支持单书笔记、多书圆桌实录与年度思想体检）。"""
+"""Word (.docx) 规范文档导出器。"""
 
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
 
-from docx import Document
-from docx.shared import Pt, RGBColor
-
 from ..models import ExportPreview, ExportResult
 from .base import CONTEXT_LEVEL_LABELS, safe_filename
 
 
-def _style_document(doc: Document) -> None:
+def _style_document(doc: Any, *, pt_cls: Any, rgb_cls: Any) -> None:
     normal = doc.styles["Normal"]
     normal.font.name = "Songti SC"
-    normal.font.size = Pt(10.5)
-    normal.font.color.rgb = RGBColor(0x1E, 0x1C, 0x1A)
+    normal.font.size = pt_cls(10.5)
+    normal.font.color.rgb = rgb_cls(0x1E, 0x1C, 0x1A)
 
 
 def export_book_to_docx(book: dict[str, Any], *, output_dir: Path) -> ExportResult:
+    try:
+        from docx import Document  # type: ignore
+        from docx.shared import Pt, RGBColor  # type: ignore
+    except ModuleNotFoundError:
+        return ExportResult(
+            ok=False,
+            target="docx",
+            message="导出 Word 文档需要安装 python-docx（请运行 pip install .）。",
+        )
+
     doc = Document()
-    _style_document(doc)
+    _style_document(doc, pt_cls=Pt, rgb_cls=RGBColor)
     evidence_by_id = {e["id"]: e for e in (book.get("evidence") or [])}
     ctx_level = str(book.get("context_level") or "L1")
 

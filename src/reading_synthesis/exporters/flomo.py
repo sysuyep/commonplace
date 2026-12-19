@@ -6,8 +6,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-import httpx
-
+from .._http import http_request_json
 from ..models import ExportPreview, ExportResult
 from .base import safe_filename
 
@@ -83,11 +82,10 @@ def execute_flomo_export(book: dict[str, Any], *, webhook_url: str, fallback_dir
     if hook:
         sent = 0
         try:
-            with httpx.Client(timeout=20.0) as client:
-                for memo in memos:
-                    resp = client.post(hook, json={"content": memo})
-                    resp.raise_for_status()
-                    sent += 1
+            for memo in memos:
+                resp = http_request_json("POST", hook, payload={"content": memo}, timeout=20.0)
+                resp.raise_for_status()
+                sent += 1
         except Exception as exc:
             return ExportResult(ok=False, target="flomo", message=f"已发送 {sent}/{len(memos)} 条后发生错误：{exc}")
         return ExportResult(

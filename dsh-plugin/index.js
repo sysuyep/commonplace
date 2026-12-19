@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,21 +9,99 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 const PLUGIN_DIR = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(PLUGIN_DIR, '..');
 const BRIDGE_SCRIPT = path.join(PLUGIN_DIR, 'bridge.py');
+const SKILL_PROVIDER_NAME = 'dsh-reading-gallery';
 const BASE = '/api/reading-gallery';
 const MAX_BUFFER = 32 * 1024 * 1024;
 const MAX_BODY_BYTES = 1 * 1024 * 1024;
 const VAULT_WATCH_SUBDIRS = ['', '主题阅读', '主题对读', '对比视角', '跨书专题', '核心专题', '专题', '核心问题'];
 
 /**
- * DeepSeek Harness 0.2.2+ 个人阅读馆后端插件入口：
+ * DeepSeek Harness 0.2.2+ 书斋阅读看板后端插件入口：
  * - 通过 ctx.connection.fetch.register 挂载 /api/reading-gallery/* 路由（buffered 模式）
  * - 通过 ctx.tools.register 注册 reading_gallery 宿主工具（声明完整 output schema/render）
+ * - 通过 ctx.inject({ skills: null }, ...) 自动注册随仓内置的 reading-synthesis Skill
  * - 通过 computeSourceStamp 自动侦测配置、数据库与笔记目录变化，零手动刷新缓存失效
  * - 所有注册包入 ctx.effect(...) 确保热重载零残留；apply() 严格返回 undefined
  */
 
 export const inject = ['connection', 'tools'];
+
+export function parseSkillMarkdown(raw, locator = 'SKILL.md') {
+  const fmMatch = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u.exec(String(raw || ''));
+  if (!fmMatch) {
+    throw new Error(`${SKILL_PROVIDER_NAME}: ${locator} missing YAML frontmatter`);
+  }
+  const lines = fmMatch[1].split(/\r?\n/);
+  const meta = {};
+  let idx = 0;
+  while (idx < lines.length) {
+    const line = lines[idx];
+    const m = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(line);
+    if (!m) {
+      idx += 1;
+      continue;
+    }
+    const key = m[1];
+    const rest = m[2].trim();
+    if (/^[>|][-+]?$/.test(rest)) {
+      const folded = rest.startsWith('>');
+      const block = [];
+      idx += 1;
+      while (idx < lines.length && (/^\s+/.test(lines[idx]) || lines[idx].trim() === '')) {
+        block.push(lines[idx].trim());
+        idx += 1;
+      }
+      meta[key] = folded
+        ? block.filter(Boolean).join(' ').replace(/\s+/g, ' ').trim()
+        : block.join('\n').trim();
+    } else {
+      meta[key] = rest.replace(/^(['"])(.*)\1$/, '$2').trim();
+      idx += 1;
+    }
+  }
+  const name = String(meta.name || 'reading-synthesis').trim();
+  const description = String(meta.description || '').trim();
+  if (!description) {
+    throw new Error(`${SKILL_PROVIDER_NAME}: ${locator} has no description`);
+  }
+  return {
+    name,
+    description,
+    content: String(raw || '').slice(fmMatch[0].length).trim(),
+  };
+}
+
+export function createReadingSynthesisSkillProvider(repoRoot = REPO_ROOT) {
+  const rootDir = path.resolve(repoRoot).replace(
+    `${path.sep}app.asar${path.sep}`,
+    `${path.sep}app.asar.unpacked${path.sep}`
+  );
+  const locator = path.join(rootDir, 'SKILL.md');
+  if (!existsSync(locator)) {
+    return null;
+  }
+  const initial = parseSkillMarkdown(readFileSync(locator, 'utf8'), locator);
+  const candidate = {
+    name: initial.name,
+    description: initial.description,
+    invocation: { modelInvocable: true, userInvocable: true },
+    provider: SKILL_PROVIDER_NAME,
+    source: 'bundled',
+    rank: 550,
+    resourceBase: { kind: 'directory', path: rootDir.split(path.sep).join('/') },
+    locator,
+  };
+  return {
+    name: SKILL_PROVIDER_NAME,
+    list: () => Promise.resolve([candidate]),
+    async get(item) {
+      const parsed = parseSkillMarkdown(readFileSync(item.locator, 'utf8'), item.locator);
+      return { ...item, description: parsed.description, content: parsed.content };
+    },
+  };
+}
 
 function fail(message, status = 400) {
   return Object.assign(new Error(message), { status });
@@ -48,8 +126,12 @@ function resolveHomeDir(homeOverride = '') {
 function resolvePythonBin(config = {}) {
   const candidates = [
     config.python,
-    path.resolve(PLUGIN_DIR, '..', '.venv', 'bin', 'python'),
-    path.resolve(PLUGIN_DIR, '..', '.venv', 'bin', 'python3'),
+    path.resolve(REPO_ROOT, '.venv', 'bin', 'python'),
+    path.resolve(REPO_ROOT, '.venv', 'bin', 'python3'),
+    '/opt/homebrew/bin/python3',
+    '/usr/local/bin/python3',
+    '/Library/Frameworks/Python.framework/Versions/Current/bin/python3',
+    '/usr/bin/python3',
     'python3',
   ].filter(Boolean);
   for (const cand of candidates) {
@@ -367,7 +449,7 @@ export async function apply(ctx, config = {}) {
       ctx.tools.register({
         name: 'reading_gallery',
         description:
-          '书斋个人阅读馆工具：读取当前书架、主题聚合、主题阅读（含思想脉络）与思辨书单，移出或恢复书架书籍，切换本地 Obsidian 阅读目录，或生成单文件离线 HTML 阅读馆。',
+          '书斋阅读看板工具：读取当前书架、主题聚合、主题阅读（含思想脉络）与思辨书单，移出或恢复书架书籍，切换本地 Obsidian 阅读目录，或生成单文件离线 HTML 看板。',
         parameters: {
           type: 'object',
           required: ['action'],
@@ -514,5 +596,17 @@ export async function apply(ctx, config = {}) {
         },
       })
     );
+  }
+
+  if (typeof ctx?.inject === 'function') {
+    const skillProvider = createReadingSynthesisSkillProvider(REPO_ROOT);
+    if (skillProvider) {
+      ctx.inject({ skills: null }, (sctx) => {
+        if (typeof sctx?.skills?.registerProvider === 'function') {
+          return sctx.skills.registerProvider(() => skillProvider);
+        }
+        return undefined;
+      });
+    }
   }
 }

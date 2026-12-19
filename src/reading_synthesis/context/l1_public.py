@@ -4,8 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-import httpx
-
+from .._http import http_get
 from ..sources.title_normalizer import clean_book_title
 from ..storage.repository import LibraryRepository
 
@@ -15,34 +14,43 @@ USER_AGENT = "ReadingSynthesis/2.0 (Open Source Personal Reading Workbench)"
 def fetch_openlibrary_summary(isbn13: str = "", title: str = "", author: str = "", *, timeout: float = 8.0) -> dict[str, Any] | None:
     """调用 Open Library 公开接口获取书目简介、主题标签与出版年份。"""
     try:
-        with httpx.Client(timeout=timeout, headers={"User-Agent": USER_AGENT}) as client:
-            if isbn13:
-                resp = client.get("https://openlibrary.org/search.json", params={"isbn": isbn13, "limit": 1})
-            else:
-                q = clean_book_title(title, author=author) or title
-                if not q:
-                    return None
-                params: dict[str, Any] = {"title": q, "limit": 1}
-                if author:
-                    params["author"] = author
-                resp = client.get("https://openlibrary.org/search.json", params=params)
-            resp.raise_for_status()
-            docs = resp.json().get("docs") or []
-            if not docs:
+        if isbn13:
+            resp = http_get(
+                "https://openlibrary.org/search.json",
+                params={"isbn": isbn13, "limit": 1},
+                headers={"User-Agent": USER_AGENT},
+                timeout=timeout,
+            )
+        else:
+            q = clean_book_title(title, author=author) or title
+            if not q:
                 return None
-            doc = docs[0]
-            subjects = [str(s) for s in (doc.get("subject") or [])[:10]]
-            first_sentence = doc.get("first_sentence")
-            if isinstance(first_sentence, list):
-                first_sentence = " ".join(str(x) for x in first_sentence)
-            key = str(doc.get("key") or "")
-            return {
-                "title": str(doc.get("title") or ""),
-                "first_publish_year": doc.get("first_publish_year"),
-                "subjects": subjects,
-                "first_sentence": str(first_sentence or ""),
-                "url": f"https://openlibrary.org{key}" if key else "https://openlibrary.org/",
-            }
+            params: dict[str, Any] = {"title": q, "limit": 1}
+            if author:
+                params["author"] = author
+            resp = http_get(
+                "https://openlibrary.org/search.json",
+                params=params,
+                headers={"User-Agent": USER_AGENT},
+                timeout=timeout,
+            )
+        resp.raise_for_status()
+        docs = resp.json().get("docs") or []
+        if not docs:
+            return None
+        doc = docs[0]
+        subjects = [str(s) for s in (doc.get("subject") or [])[:10]]
+        first_sentence = doc.get("first_sentence")
+        if isinstance(first_sentence, list):
+            first_sentence = " ".join(str(x) for x in first_sentence)
+        key = str(doc.get("key") or "")
+        return {
+            "title": str(doc.get("title") or ""),
+            "first_publish_year": doc.get("first_publish_year"),
+            "subjects": subjects,
+            "first_sentence": str(first_sentence or ""),
+            "url": f"https://openlibrary.org{key}" if key else "https://openlibrary.org/",
+        }
     except Exception:
         return None
 
@@ -53,18 +61,19 @@ def fetch_semantic_scholar_papers(query: str, *, limit: int = 4, timeout: float 
     if not clean_q:
         return []
     try:
-        with httpx.Client(timeout=timeout, headers={"User-Agent": USER_AGENT}) as client:
-            resp = client.get(
-                "https://api.semanticscholar.org/graph/v1/paper/search",
-                params={
-                    "query": clean_q,
-                    "limit": limit,
-                    "fields": "title,year,authors,abstract,url,citationCount",
-                },
-            )
-            if resp.status_code != 200:
-                return []
-            data = resp.json()
+        resp = http_get(
+            "https://api.semanticscholar.org/graph/v1/paper/search",
+            params={
+                "query": clean_q,
+                "limit": limit,
+                "fields": "title,year,authors,abstract,url,citationCount",
+            },
+            headers={"User-Agent": USER_AGENT},
+            timeout=timeout,
+        )
+        if resp.status_code != 200:
+            return []
+        data = resp.json()
     except Exception:
         return []
 
@@ -103,13 +112,17 @@ def build_l1_context_pack(
     if not book:
         raise ValueError(f"未找到书籍：{book_id}")
 
+    author_str = str(book.get("author") or "").strip()
     lines: list[str] = [
-        f"# 《{book['title']}》L1 公开语境与阅读脉络",
-        "",
-        f"- **作者**：{book.get('author') or '未知'}",
-        f"- **当前语境等级**：{book.get('context_level') or 'L1'}（诚实边界：基于书目目录、个人划线与公开语境，未宣称读过完整全文）",
+        f"# 《{book['title']}》公开语境与阅读脉络",
         "",
     ]
+    if author_str:
+        lines.append(f"- **作者**：{author_str}")
+    lines.extend([
+        f"- **当前语境边界**：{book.get('context_level') or 'L1'}（基于书目目录、个人划线与公开语境，未包含完整原文）",
+        "",
+    ])
 
     if book.get("intro"):
         lines.extend(["## 官方书目简介", "", book["intro"].strip(), ""])

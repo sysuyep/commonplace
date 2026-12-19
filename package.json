@@ -1,0 +1,78 @@
+{
+  "name": "dsh-reading-gallery",
+  "version": "2.0.0",
+  "type": "module",
+  "description": "面向个人深度阅读的 Skill 与「书斋」阅读看板（DeepSeek Harness 一键安装即可同时启用看板插件与 reading-synthesis Skill）。",
+  "license": "MIT",
+  "author": "sysuyep",
+  "homepage": "https://github.com/sysuyep/reading-synthesis#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sysuyep/reading-synthesis.git"
+  },
+  "bugs": {
+    "url": "https://github.com/sysuyep/reading-synthesis/issues"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "dsh",
+    "reading-gallery",
+    "reading-synthesis",
+    "reading"
+  ],
+  "main": "./dsh-plugin/index.js",
+  "icon": "./dsh-plugin/icon.svg",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "exports": {
+    ".": "./dsh-plugin/index.js",
+    "./client": "./dsh-plugin/client.js",
+    "./cordis.patch.yml": "./dsh-plugin/cordis.patch.yml",
+    "./icon.svg": "./dsh-plugin/icon.svg",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./dsh-plugin/locale/*.json"
+  },
+  "files": [
+    "SKILL.md",
+    "references",
+    "agents",
+    "scripts",
+    "config/default-providers.json",
+    "demo-data",
+    "src",
+    "dsh-plugin/index.js",
+    "dsh-plugin/client.js",
+    "dsh-plugin/bridge.py",
+    "dsh-plugin/cordis.patch.yml",
+    "dsh-plugin/icon.svg",
+    "dsh-plugin/locale",
+    "dsh-plugin/scripts/register-dsh.mjs",
+    "README.md",
+    "LICENSE",
+    "!**/__pycache__/**",
+    "!**/*.pyc",
+    "!**/*.egg-info/**"
+  ],
+  "scripts": {
+    "build:dsh": "node dsh-plugin/build-client.mjs",
+    "test:dsh": "node --test dsh-plugin/test/*.test.mjs",
+    "register:check": "node dsh-plugin/scripts/register-dsh.mjs --check",
+    "register:apply": "node dsh-plugin/scripts/register-dsh.mjs --apply",
+    "register:upgrade": "node dsh-plugin/scripts/register-dsh.mjs --upgrade",
+    "register:uninstall": "node dsh-plugin/scripts/register-dsh.mjs --uninstall"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./dsh-plugin/cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  }
+}

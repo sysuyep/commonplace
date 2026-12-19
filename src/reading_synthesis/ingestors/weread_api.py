@@ -4,8 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-import httpx
-
+from .._http import http_request_json
 from ..models import NormalizedBookPayload, NormalizedChapter, NormalizedEvidence
 from ..sources.title_normalizer import parse_isbn_pair
 from .base import unix_to_iso
@@ -29,10 +28,9 @@ class WeReadClient:
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
         }
-        with httpx.Client(timeout=self.timeout) as client:
-            resp = client.post(WEREAD_GATEWAY_URL, headers=headers, json=body)
-            resp.raise_for_status()
-            data = resp.json()
+        resp = http_request_json("POST", WEREAD_GATEWAY_URL, headers=headers, payload=body, timeout=self.timeout)
+        resp.raise_for_status()
+        data = resp.json()
         if isinstance(data, dict) and data.get("errcode"):
             raise RuntimeError(f"微信读书接口 {api_name} 返回错误 {data.get('errcode')}: {data.get('errmsg', '')}")
         return data if isinstance(data, dict) else {}

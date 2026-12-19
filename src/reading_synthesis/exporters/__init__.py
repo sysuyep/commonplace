@@ -1,4 +1,4 @@
-"""六大平台原生投影导出器统一入口。"""
+"""多平台阅读笔记导出器统一入口。"""
 
 from .base import merge_managed_markdown, render_evidence_index_markdown, render_synthesis_body_markdown
 from .docx_exporter import export_book_to_docx, preview_docx_export

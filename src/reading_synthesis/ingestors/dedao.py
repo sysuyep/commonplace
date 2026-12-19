@@ -16,7 +16,7 @@ CHAPTER_RE = re.compile(
 
 
 def parse_dedao_json(raw_data: str | dict[str, Any]) -> NormalizedBookPayload:
-    """解析标准得到导出 JSON（可由 extras/dedao-browser-helper.user.js 本地生成）。"""
+    """解析标准得到导出 JSON（可由 scripts/dedao-browser-helper.user.js 本地生成）。"""
     data = json.loads(raw_data) if isinstance(raw_data, str) else raw_data
     if not isinstance(data, dict):
         raise ValueError("得到 JSON 格式无效，顶层应为对象。")

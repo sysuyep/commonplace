@@ -883,29 +883,15 @@ def test_notion_chunked_export_over_40_highlights_and_over_90_blocks(monkeypatch
         def json(self) -> dict:
             return self._body
 
-    class _FakeClient:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
-        def post(self, url: str, *, headers=None, json=None):
-            blocks = list((json or {}).get("children") or [])
-            assert len(blocks) <= 90
-            recorded_calls.append(("POST", url, len(blocks)))
+    def _fake_request_json(method: str, url: str, *, payload: dict, headers=None, timeout: float = 30.0):
+        blocks = list((payload or {}).get("children") or [])
+        assert len(blocks) <= 90
+        recorded_calls.append((method.upper(), url, len(blocks)))
+        if method.upper() == "POST":
             return _FakeResp({"id": "page_test_123", "url": "https://www.notion.so/page_test_123"})
+        return _FakeResp({"results": []})
 
-        def patch(self, url: str, *, headers=None, json=None):
-            blocks = list((json or {}).get("children") or [])
-            assert len(blocks) <= 90
-            recorded_calls.append(("PATCH", url, len(blocks)))
-            return _FakeResp({"results": []})
-
-    monkeypatch.setattr(notion_mod.httpx, "Client", _FakeClient)
+    monkeypatch.setattr(notion_mod, "http_request_json", _fake_request_json)
     res = notion_mod.execute_notion_export(book, token="secret_test_token", database_id="db_big")
     assert res.ok is True
     assert res.details["page_id"] == "page_test_123"

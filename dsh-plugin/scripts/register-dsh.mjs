@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto';
  * 自动维护 ~/.dsh/profiles/desktop/package.json 依赖声明、bundles 列表与 node_modules 软链。
  */
 
-const ROOT = path.resolve(import.meta.dirname, '..');
+const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const PLUGIN_NAME = 'dsh-reading-gallery';
 const DESIRED_DEP = `link:${ROOT}`;
 
@@ -54,13 +54,14 @@ export async function registerPlugin(mode, profileDir) {
   if (pkg.name !== PLUGIN_NAME) throw new Error('插件标识不匹配');
 
   for (const requiredFile of [
-    'index.js',
-    'client.js',
-    'bridge.py',
-    'icon.svg',
-    'cordis.patch.yml',
-    'locale/zh.json',
-    'locale/en.json',
+    'SKILL.md',
+    'dsh-plugin/index.js',
+    'dsh-plugin/client.js',
+    'dsh-plugin/bridge.py',
+    'dsh-plugin/icon.svg',
+    'dsh-plugin/cordis.patch.yml',
+    'dsh-plugin/locale/zh.json',
+    'dsh-plugin/locale/en.json',
   ]) {
     await fs.access(path.join(ROOT, requiredFile));
   }

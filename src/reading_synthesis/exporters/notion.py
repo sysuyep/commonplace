@@ -6,8 +6,7 @@ import json
 from collections import defaultdict
 from typing import Any
 
-import httpx
-
+from .._http import http_request_json
 from ..models import ExportPreview, ExportResult
 
 NOTION_API_BASE = "https://api.notion.com/v1"
@@ -229,22 +228,29 @@ def execute_notion_export(
     }
     chunks_sent = 1
     try:
-        with httpx.Client(timeout=30.0) as client:
-            resp = client.post(f"{NOTION_API_BASE}/pages", headers=headers, json=initial_body)
-            resp.raise_for_status()
-            data = resp.json()
-            page_id = str(data.get("id") or "")
-            if overflow_batches:
-                if not page_id:
-                    raise RuntimeError("Notion 返回缺少 page_id，无法追加后续内容块。")
-                for batch in overflow_batches:
-                    patch_resp = client.patch(
-                        f"{NOTION_API_BASE}/blocks/{page_id}/children",
-                        headers=headers,
-                        json={"children": batch},
-                    )
-                    patch_resp.raise_for_status()
-                    chunks_sent += 1
+        resp = http_request_json(
+            "POST",
+            f"{NOTION_API_BASE}/pages",
+            headers=headers,
+            payload=initial_body,
+            timeout=30.0,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        page_id = str(data.get("id") or "")
+        if overflow_batches:
+            if not page_id:
+                raise RuntimeError("Notion 返回缺少 page_id，无法追加后续内容块。")
+            for batch in overflow_batches:
+                patch_resp = http_request_json(
+                    "PATCH",
+                    f"{NOTION_API_BASE}/blocks/{page_id}/children",
+                    headers=headers,
+                    payload={"children": batch},
+                    timeout=30.0,
+                )
+                patch_resp.raise_for_status()
+                chunks_sent += 1
     except Exception as exc:
         return ExportResult(ok=False, target="notion", message=f"Notion 推送失败：{exc}")
 

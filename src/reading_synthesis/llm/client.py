@@ -6,7 +6,7 @@ import json
 import re
 from typing import Any, Iterator
 
-import httpx
+from .._http import http_request_json
 
 
 class LLMClient:
@@ -63,13 +63,24 @@ class LLMClient:
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
 
-        with httpx.Client(timeout=self.timeout) as client:
-            resp = client.post(f"{self.base_url}/chat/completions", headers=self._headers(), json=payload)
-            if resp.status_code == 400 and json_mode:
-                payload.pop("response_format", None)
-                resp = client.post(f"{self.base_url}/chat/completions", headers=self._headers(), json=payload)
-            resp.raise_for_status()
-            data = resp.json()
+        resp = http_request_json(
+            "POST",
+            f"{self.base_url}/chat/completions",
+            headers=self._headers(),
+            payload=payload,
+            timeout=self.timeout,
+        )
+        if resp.status_code == 400 and json_mode:
+            payload.pop("response_format", None)
+            resp = http_request_json(
+                "POST",
+                f"{self.base_url}/chat/completions",
+                headers=self._headers(),
+                payload=payload,
+                timeout=self.timeout,
+            )
+        resp.raise_for_status()
+        data = resp.json()
         return str(data["choices"][0]["message"]["content"]).strip()
 
     def _complete_anthropic(
@@ -95,10 +106,9 @@ class LLMClient:
             payload["system"] = "\n\n".join(system_parts)
 
         url = f"{self.base_url}/messages" if self.base_url.endswith("/v1") else f"{self.base_url}/v1/messages"
-        with httpx.Client(timeout=self.timeout) as client:
-            resp = client.post(url, headers=self._headers(), json=payload)
-            resp.raise_for_status()
-            data = resp.json()
+        resp = http_request_json("POST", url, headers=self._headers(), payload=payload, timeout=self.timeout)
+        resp.raise_for_status()
+        data = resp.json()
         blocks = data.get("content") or []
         return "\n".join(str(b.get("text") or "") for b in blocks if b.get("type") == "text").strip()
 
@@ -124,6 +134,12 @@ class LLMClient:
             "max_tokens": max_tokens,
             "stream": True,
         }
+        try:
+            import httpx  # type: ignore
+        except ModuleNotFoundError:
+            yield self.complete(messages, temperature=temp, max_tokens=max_tokens)
+            return
+
         with httpx.Client(timeout=self.timeout) as client:
             with client.stream(
                 "POST",

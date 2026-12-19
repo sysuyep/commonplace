@@ -8,8 +8,7 @@ from typing import Any
 from urllib.parse import quote, urljoin
 from xml.etree import ElementTree as ET
 
-import httpx
-
+from .._http import http_get
 from .title_normalizer import clean_book_title
 
 SUPPORTED_EXTS = {".epub", ".pdf", ".azw3"}
@@ -105,10 +104,9 @@ def query_opds_catalogs(
             auth = (str(catalog["username"]), str(catalog.get("password") or ""))
 
         try:
-            with httpx.Client(timeout=timeout, auth=auth, follow_redirects=True) as client:
-                resp = client.get(search_url)
-                resp.raise_for_status()
-                root = ET.fromstring(resp.text)
+            resp = http_get(search_url, auth=auth, timeout=timeout)
+            resp.raise_for_status()
+            root = ET.fromstring(resp.text)
         except Exception:
             continue
 

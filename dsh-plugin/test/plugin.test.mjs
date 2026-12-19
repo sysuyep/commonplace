@@ -8,22 +8,49 @@ import vm from 'node:vm';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
-import { apply, computeSourceStamp, inject } from '../index.js';
+import {
+  apply,
+  computeSourceStamp,
+  createReadingSynthesisSkillProvider,
+  inject,
+  parseSkillMarkdown,
+} from '../index.js';
 import { registerPlugin } from '../scripts/register-dsh.mjs';
 
 const execFileAsync = promisify(execFile);
 const PLUGIN_DIR = path.resolve(import.meta.dirname, '..');
-const VENV_PYTHON = path.resolve(PLUGIN_DIR, '..', '.venv', 'bin', 'python');
+const REPO_ROOT = path.resolve(PLUGIN_DIR, '..');
+const VENV_PYTHON = path.resolve(REPO_ROOT, '.venv', 'bin', 'python');
 
 function createMockCordisCtx() {
   const routes = new Map();
   const tools = new Map();
+  const skillProviders = [];
   const cleanups = [];
   const ctx = {
     effect(fn) {
       const dispose = fn();
       if (typeof dispose === 'function') cleanups.push(dispose);
       return dispose;
+    },
+    inject(deps, fn) {
+      if (deps && Object.prototype.hasOwnProperty.call(deps, 'skills')) {
+        const dispose = fn({
+          skills: {
+            registerProvider(factory) {
+              const provider = factory();
+              skillProviders.push(provider);
+              return () => {
+                const i = skillProviders.indexOf(provider);
+                if (i >= 0) skillProviders.splice(i, 1);
+              };
+            },
+          },
+        });
+        if (typeof dispose === 'function') cleanups.push(dispose);
+        return dispose;
+      }
+      return undefined;
     },
     connection: {
       fetch: {
@@ -42,7 +69,7 @@ function createMockCordisCtx() {
       },
     },
   };
-  return { ctx, routes, tools, cleanups };
+  return { ctx, routes, tools, skillProviders, cleanups };
 }
 
 test('DSH host plugin apply(), routes, folder switch, standalone HTML, and tool contract', async () => {
@@ -56,7 +83,7 @@ test('DSH host plugin apply(), routes, folder switch, standalone HTML, and tool 
     'utf8'
   );
 
-  const { ctx, routes, tools, cleanups } = createMockCordisCtx();
+  const { ctx, routes, tools, skillProviders, cleanups } = createMockCordisCtx();
   try {
     const ret = await apply(ctx, { home: tmpHome });
     assert.equal(ret, undefined, 'Cordis apply() must return undefined');
@@ -67,6 +94,13 @@ test('DSH host plugin apply(), routes, folder switch, standalone HTML, and tool 
     assert.ok(routes.has('/api/reading-gallery/restore-book'));
     assert.ok(routes.has('/api/reading-gallery/standalone.html'));
     assert.ok(tools.has('reading_gallery'));
+    assert.equal(skillProviders.length, 1);
+    const listedSkills = await skillProviders[0].list();
+    assert.equal(listedSkills.length, 1);
+    assert.equal(listedSkills[0].name, 'reading-synthesis');
+    assert.ok(listedSkills[0].description.length > 10);
+    const loadedSkill = await skillProviders[0].get(listedSkills[0]);
+    assert.ok(loadedSkill.content.includes('Reading Synthesis'));
 
     // 1. Cross-site header rejected
     const csrfResp = await routes.get('/api/reading-gallery/data').fetch(
@@ -444,4 +478,31 @@ test('DSH automatic cache invalidation reloads fresh data on vault and DB change
     for (const dispose of cleanups) dispose();
     await fs.rm(tmpHome, { recursive: true, force: true });
   }
+});
+
+test('Root package.json unifies DSH one-click install and bundled Skill provider', async () => {
+  const rootPkg = JSON.parse(await fs.readFile(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+  assert.equal(rootPkg.name, 'dsh-reading-gallery');
+  assert.equal(rootPkg.main, './dsh-plugin/index.js');
+  assert.equal(rootPkg.exports['./client'], './dsh-plugin/client.js');
+  assert.equal(rootPkg.dsh.bundle.patch, './dsh-plugin/cordis.patch.yml');
+  for (const required of ['SKILL.md', 'references', 'scripts', 'src', 'dsh-plugin/index.js', 'dsh-plugin/client.js', 'dsh-plugin/bridge.py']) {
+    assert.ok(rootPkg.files.includes(required), `package.json files missing ${required}`);
+  }
+  await assert.rejects(() => fs.access(path.join(PLUGIN_DIR, 'package.json')), 'duplicate dsh-plugin/package.json should not exist');
+
+  const parsedFolded = parseSkillMarkdown(
+    '---\nname: demo-skill\ndescription: >-\n  第一行说明\n  第二行说明\n---\n\n# 标题\n正文',
+    'demo/SKILL.md'
+  );
+  assert.equal(parsedFolded.name, 'demo-skill');
+  assert.equal(parsedFolded.description, '第一行说明 第二行说明');
+  assert.ok(parsedFolded.content.startsWith('# 标题'));
+
+  const provider = createReadingSynthesisSkillProvider(REPO_ROOT);
+  assert.ok(provider);
+  const items = await provider.list();
+  assert.equal(items[0].name, 'reading-synthesis');
+  assert.equal(items[0].resourceBase.kind, 'directory');
+  assert.equal(items[0].resourceBase.path, REPO_ROOT.split(path.sep).join('/'));
 });
