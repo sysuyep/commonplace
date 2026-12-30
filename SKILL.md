@@ -36,7 +36,7 @@ description: >-
 | 只聊书里的 1–2 个具体问题 | 定位已有上下文（有本地索引时用 `search_book.py` 查相关段落），直接展开讨论 | [references/discussion-protocol.md](references/discussion-protocol.md) |
 | 导入电子书、排查版本或文件质量 | 运行 `book_ingest.py` 与 `align_weread.py`，按匹配率决定直接采用或请用户确认 | [file-intake.md](references/file-intake.md)、[edition-alignment.md](references/edition-alignment.md)、[quality-checks.md](references/quality-checks.md) |
 | 跨书主题阅读 / 多书圆桌 / 思辨书单 / 阶段复盘 | 按 YAML `主题` 标签或选定书目汇总证据，梳理思想脉络、核心主张、核心分歧与思辨书单 | [references/thematic-reading.md](references/thematic-reading.md) |
-| 移出书架 / 隐藏或恢复书目 | 更新 `ignored_books`（本地书库模式同步移出数据库，笔记目录模式保留原 `.md` 文件） | [references/platform-import-guides.md](references/platform-import-guides.md) |
+| 移出书架 / 隐藏或恢复书目 | 更新 `ignored_books`，保留书库记录和笔记文件，支持恢复显示 | [references/platform-import-guides.md](references/platform-import-guides.md) |
 | 查看阅读看板或导出至外部笔记软件 | 调用 `build_reading_gallery`、`export_reading_artifacts`、命令行或桌面端看板工具 | 写作与导出格式详见 [references/reading-workflow.md](references/reading-workflow.md) |
 
 ## 整书整理后的跨书衔接
