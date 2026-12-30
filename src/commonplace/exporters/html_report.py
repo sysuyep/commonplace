@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from ..models import ExportPreview, ExportResult
-from .base import CONTEXT_LEVEL_LABELS, safe_filename
+from .base import CONTEXT_LEVEL_LABELS, extract_research_markdown, safe_filename
 
 EDITORIAL_CSS = """
 :root {
@@ -331,6 +331,14 @@ def render_book_html_report(book: dict[str, Any], *, topics: list[dict[str, Any]
             f"<ul class=\"ev-list\">{''.join(li_items)}</ul></details>"
         )
 
+    research_md = extract_research_markdown(book)
+    research_toc = '<a href="#research">延展研究</a>' if research_md else ""
+    research_section = (
+        f'<section id="research"><h2>延展研究</h2>{_paragraphs_html(research_md)}</section>'
+        if research_md
+        else ""
+    )
+
     topics_section = ""
     related_topics = [t for t in (topics or []) if book["id"] in (t.get("source_book_ids") or [])]
     if related_topics:
@@ -365,6 +373,7 @@ def render_book_html_report(book: dict[str, Any], *, topics: list[dict[str, Any]
     <nav class="toc" aria-label="目录导航">
       <a href="#overview">全书回顾</a>
       <a href="#threads">重点内容与思考</a>
+      {research_toc}
       <a href="#conclusion">当前综合</a>
       <a href="#index">原文索引</a>
     </nav>
@@ -378,6 +387,8 @@ def render_book_html_report(book: dict[str, Any], *, topics: list[dict[str, Any]
       <h2>重点内容与思考</h2>
       {''.join(threads_html) or '<p>完成细读讨论后，将在此生成跨章节思考主线。</p>'}
     </section>
+
+    {research_section}
 
     <section id="conclusion">
       <h2>当前综合</h2>
@@ -444,12 +455,26 @@ def render_annual_checkup_html(checkup: dict[str, Any]) -> str:
         for b in blind_spots
     )
 
+    is_generic_fallback = bool(report.get("is_generic_fallback"))
+    basis_note = str(report.get("basis_note") or "").strip()
+    fallback_banner = (
+        f'<div class="tension-note"><strong>分析依据说明：</strong>{escape(basis_note)}</div>'
+        if (is_generic_fallback and basis_note)
+        else ""
+    )
+
     anti_html = "".join(
         "<div class=\"panel\">"
         f"<div class=\"panel-head\"><strong>《{escape(str(item.get('title') or ''))}》 · {escape(str(item.get('author') or ''))}</strong>"
-        f"<span class=\"badge\">反向书单 {idx:02d}</span></div>"
+        f"<span class=\"badge\">{'通用候选建议' if item.get('is_generic_fallback') else f'反向书单 {idx:02d}'}</span></div>"
         f"<p>{escape(str(item.get('why_recommended') or ''))}</p>"
-        f"<div class=\"tension-note\"><strong>挑战的既有假设：</strong>{escape(str(item.get('challenges_assumption') or ''))}</div>"
+        f"<div class=\"tension-note\"><strong>挑战的既有假设：</strong>{escape(str(item.get('challenges_assumption') or ''))}"
+        + (
+            f"<br/><span>依据说明：{escape(str(item.get('basis_note')))}</span>"
+            if item.get("basis_note")
+            else ""
+        )
+        + "</div>"
         "</div>"
         for idx, item in enumerate(anti_echo, start=1)
     )
@@ -483,6 +508,7 @@ def render_annual_checkup_html(checkup: dict[str, Any]) -> str:
 
     <section>
       <h2>总体画像</h2>
+      {fallback_banner}
       {_paragraphs_html(report.get('executive_summary') or '')}
     </section>
 

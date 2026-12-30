@@ -20,6 +20,53 @@ def stable_hash(*parts: Any, length: int = 16) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:length]
 
 
+def _normalize_uid_text(value: Any) -> str:
+    return re.sub(r"\s+", " ", str(value or "").strip())
+
+
+class StableUidTracker:
+    """
+    基于内容、章节、位置与同内容出现次序生成稳定记录编号（不依赖全局列表顺序号）：
+    - 存在平台原始记录编号时优先原样保留；
+    - 缺失原始编号时按 (书目, 章节, 位置, 内容) 计数，前插新记录或调换章节顺序均不引起旧编号漂移；
+    - 同章出现重复句子时按出现次序生成区分编号，重复导入同一文本保持幂等。
+    """
+
+    def __init__(self, prefix: str, *, book_key: str = "") -> None:
+        self.prefix = prefix
+        self.book_key = _normalize_uid_text(book_key)
+        self._counts: dict[str, int] = {}
+
+    def next_uid(
+        self,
+        *,
+        raw_id: Any = "",
+        kind: str = "",
+        chapter_title: str = "",
+        location: str = "",
+        quote_text: str = "",
+        thought_text: str = "",
+    ) -> str:
+        explicit = str(raw_id or "").strip()
+        if explicit:
+            return explicit
+        ch = _normalize_uid_text(chapter_title)
+        loc = _normalize_uid_text(location)
+        quote = _normalize_uid_text(quote_text)
+        thought = _normalize_uid_text(thought_text)
+        if quote:
+            content_parts = ("quote", quote)
+        else:
+            content_parts = (kind or "thought", thought)
+        base_parts = (self.book_key, ch, loc, *content_parts)
+        base_key = stable_hash(*base_parts, length=24)
+        occ = self._counts.get(base_key, 0) + 1
+        self._counts[base_key] = occ
+        if occ == 1:
+            return f"{self.prefix}:{stable_hash(*base_parts)}"
+        return f"{self.prefix}:{stable_hash(*base_parts, f'occ:{occ}')}"
+
+
 def evidence_fingerprint(
     *,
     kind: str,

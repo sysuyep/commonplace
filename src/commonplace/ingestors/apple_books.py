@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from ..models import NormalizedBookPayload, NormalizedChapter, NormalizedEvidence
-from .base import stable_hash
+from .base import StableUidTracker, stable_hash
 
 # Apple Core Data 纪元：2001-01-01T00:00:00Z
 APPLE_EPOCH_OFFSET = 978307200
@@ -112,6 +112,7 @@ def read_apple_books_sqlite(
 
         chapters_seen: list[str] = []
         evidence: list[NormalizedEvidence] = []
+        uid_tracker = StableUidTracker("ab", book_key=asset_id)
         for item in rows:
             chapter = str(item.get("ZFUTUREPROOFING5") or "未分章节").strip()
             if chapter not in chapters_seen:
@@ -119,15 +120,24 @@ def read_apple_books_sqlite(
             quote = str(item.get("ZANNOTATIONSELECTEDTEXT") or "").strip()
             thought = str(item.get("ZANNOTATIONNOTE") or "").strip()
             rep = str(item.get("ZANNOTATIONREPRESENTATIVETEXT") or "").strip()
-            uid = str(item.get("ZANNOTATIONUUID") or f"ab:{stable_hash(asset_id, quote[:64], thought[:48])}")
+            location = str(item.get("ZANNOTATIONLOCATION") or "").strip()
+            kind = "thought" if thought else "highlight"
+            uid = uid_tracker.next_uid(
+                raw_id=item.get("ZANNOTATIONUUID"),
+                kind=kind,
+                chapter_title=chapter,
+                location=location,
+                quote_text=quote,
+                thought_text=thought,
+            )
             evidence.append(
                 NormalizedEvidence(
                     source_uid=uid,
-                    kind="thought" if thought else "highlight",
+                    kind=kind,
                     chapter_title=chapter,
                     quote_text=quote,
                     thought_text=thought,
-                    location=str(item.get("ZANNOTATIONLOCATION") or ""),
+                    location=location,
                     created_at=_apple_ts_to_iso(item.get("ZANNOTATIONCREATIONDATE")),
                     extra={"representative_text": rep} if rep and rep != quote else {},
                 )
@@ -173,17 +183,41 @@ def parse_apple_books_export(raw_text: str, *, title_hint: str = "", author_hint
 
     blocks = [b.strip() for b in re.split(r"\n{2,}", text) if b.strip()]
     evidence: list[NormalizedEvidence] = []
-    for idx, block in enumerate(blocks, start=1):
+    uid_tracker = StableUidTracker("abtxt", book_key=title or "Apple Books 书籍")
+    current_chapter = "Apple Books 摘录"
+    for block in blocks:
         if block.startswith(("摘录来自", "此材料可能受版权保护", "Excerpt From", "This material may be protected")):
             continue
         cleaned = re.sub(r"^[“\"「]+|[”\"」]+$", "", block).strip()
         if not cleaned or cleaned in {title, author}:
             continue
+        standalone_note = re.match(r"^(?:想法|笔记|批注|Note)[:：]\s*(.+)$", cleaned, re.S | re.I)
+        if standalone_note:
+            note_text = standalone_note.group(1).strip()
+            if note_text:
+                evidence.append(
+                    NormalizedEvidence(
+                        source_uid=uid_tracker.next_uid(
+                            kind="thought",
+                            chapter_title=current_chapter,
+                            thought_text=note_text,
+                        ),
+                        kind="thought",
+                        chapter_title=current_chapter,
+                        quote_text="",
+                        thought_text=note_text,
+                    )
+                )
+            continue
         evidence.append(
             NormalizedEvidence(
-                source_uid=f"abtxt:{stable_hash(title, idx, cleaned[:64])}",
+                source_uid=uid_tracker.next_uid(
+                    kind="highlight",
+                    chapter_title=current_chapter,
+                    quote_text=cleaned,
+                ),
                 kind="highlight",
-                chapter_title="Apple Books 摘录",
+                chapter_title=current_chapter,
                 quote_text=cleaned,
             )
         )

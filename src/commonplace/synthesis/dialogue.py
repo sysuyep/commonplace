@@ -12,10 +12,29 @@ from ..storage.repository import LibraryRepository
 STAGES: list[tuple[str, str]] = [
     ("clarify", "澄清原意"),
     ("challenge", "边界与反问"),
-    ("expand", "外部延伸"),
+    ("expand", "跨书比较"),
     ("synthesize", "阶段综合"),
 ]
 STAGE_ORDER = [s[0] for s in STAGES]
+
+STAGE_ALIASES: dict[str, str] = {
+    "clarify": "clarify",
+    "继续澄清": "clarify",
+    "澄清原意": "clarify",
+    "challenge": "challenge",
+    "counterexample": "challenge",
+    "提出反例": "challenge",
+    "边界与反问": "challenge",
+    "expand": "expand",
+    "compare": "expand",
+    "跨书比较": "expand",
+    "外部延伸": "expand",
+    "synthesize": "synthesize",
+    "conclude": "synthesize",
+    "end": "synthesize",
+    "结束对话": "synthesize",
+    "阶段综合": "synthesize",
+}
 
 CONVERGENCE_SIGNALS: tuple[str, ...] = (
     "总结",
@@ -34,7 +53,87 @@ CONVERGENCE_SIGNALS: tuple[str, ...] = (
     "下一个议题",
     "切到下一",
     "换个议题",
+    "结束对话",
+    "结束讨论",
+    "先到这里",
+    "聊到这里",
 )
+
+EXPAND_SIGNALS: tuple[str, ...] = (
+    "跨书",
+    "其他书",
+    "别的书",
+    "另一本书",
+    "书库里",
+    "横向比较",
+    "横向对比",
+    "对比一下",
+    "比较一下",
+    "对照一下",
+    "其他作者",
+    "不同流派",
+    "外部延伸",
+    "思想史",
+)
+
+CHALLENGE_SIGNALS: tuple[str, ...] = (
+    "反例",
+    "反方",
+    "反驳",
+    "质疑",
+    "挑战",
+    "例外",
+    "失效",
+    "漏洞",
+    "局限",
+    "边界条件",
+    "前提漏洞",
+    "证伪",
+    "相反的观点",
+    "挑刺",
+)
+
+CLARIFY_SIGNALS: tuple[str, ...] = (
+    "继续澄清",
+    "澄清一下",
+    "澄清原意",
+    "回到原文",
+    "回到文本",
+    "再解释",
+    "前置定义",
+    "作者原意",
+)
+
+
+def get_dialogue_stage_options(current_stage: str) -> list[dict[str, Any]]:
+    """返回由用户主导节奏的四项自然下一步选择，不按固定轮数强行推进。"""
+    active = current_stage if current_stage in STAGE_ORDER else "clarify"
+    return [
+        {
+            "stage": "clarify",
+            "label": "继续澄清",
+            "description": "回到原文语境，继续核对作者原意与前提条件",
+            "is_current": active == "clarify",
+        },
+        {
+            "stage": "challenge",
+            "label": "提出反例",
+            "description": "从反方立场、例外情形与失效边界检验当前判断",
+            "is_current": active == "challenge",
+        },
+        {
+            "stage": "expand",
+            "label": "跨书比较",
+            "description": "引入书库内其他书目或外部参照系横向对照",
+            "is_current": active == "expand",
+        },
+        {
+            "stage": "synthesize",
+            "label": "结束对话并整理",
+            "description": "汇总本议题已形成的判断与待观察边界，准备收束",
+            "is_current": active == "synthesize",
+        },
+    ]
 
 
 def _format_evidence_digest(book: dict[str, Any], *, max_items: int | None = None) -> str:
@@ -281,11 +380,15 @@ def confirm_dialogue_agenda(
     return updated
 
 
-def _has_convergence_signal(user_message: str) -> bool:
+def _has_any_signal(user_message: str, signals: tuple[str, ...]) -> bool:
     text = (user_message or "").strip()
     if not text:
         return False
-    return any(signal in text for signal in CONVERGENCE_SIGNALS)
+    return any(signal in text for signal in signals)
+
+
+def _has_convergence_signal(user_message: str) -> bool:
+    return _has_any_signal(user_message, CONVERGENCE_SIGNALS)
 
 
 def _next_stage(
@@ -295,12 +398,20 @@ def _next_stage(
     user_message: str = "",
     stage_override: str | None = None,
 ) -> str:
-    """仅在显式指定 stage_override 或检测到自然收束信号时切换阶段，不再按轮次机械递进。"""
-    if stage_override and stage_override in STAGE_ORDER:
-        return stage_override
+    """按显式 stage_override 或读者发言中的自然意图切换阶段，不按固定轮数强行推进，也不会卡死在澄清阶段。"""
+    if stage_override:
+        mapped = STAGE_ALIASES.get(stage_override.strip()) or STAGE_ALIASES.get(stage_override.strip().lower())
+        if mapped:
+            return mapped
     stage = current_stage if current_stage in STAGE_ORDER else "clarify"
-    if _has_convergence_signal(user_message):
+    if _has_any_signal(user_message, CONVERGENCE_SIGNALS):
         return "synthesize"
+    if _has_any_signal(user_message, EXPAND_SIGNALS):
+        return "expand"
+    if _has_any_signal(user_message, CHALLENGE_SIGNALS):
+        return "challenge"
+    if _has_any_signal(user_message, CLARIFY_SIGNALS):
+        return "clarify"
     return stage
 
 
@@ -316,28 +427,32 @@ def _build_grounded_fallback_reply(
         if cited_quotes
         else ""
     )
+    next_hint = "下一步你可以任选继续澄清原意、提出反例检验边界、与书库其他书跨书比较，或直接结束本轮对话并整理总结。"
     if next_stage == "clarify":
         return (
             f"你的切入点抓住了这段论述的核心：{user_message}。\n\n"
-            f"{ev_text}作者在这里依赖的具体前提值得再核对一层：如果把这一命题放回具体的历史条件、制度约束或文本处境中检验，哪些隐含假设一旦变动，原书结论就会随之松动？"
+            f"{ev_text}作者在这里依赖的具体前提值得再核对一层：如果把这一命题放回具体的历史条件、制度约束或文本处境中检验，哪些隐含假设一旦变动，原书结论就会随之松动？\n\n"
+            f"{next_hint}"
         )
     if next_stage == "challenge":
         return (
             f"这个观察很敏锐：{user_message}。\n\n"
-            f"{ev_text}如果从强反方立论来检验这一判断：支持相反解释的人会如何拆解作者的前提？在今天的现实或文本处境中，这一机制最容易在哪类约束条件下失效？"
+            f"{ev_text}如果从强反方立论来检验这一判断：支持相反解释的人会如何拆解作者的前提？在今天的现实或文本处境中，这一机制最容易在哪类约束条件下失效？\n\n"
+            f"{next_hint}"
         )
     if next_stage == "expand":
         return (
             f"这里已经出现了一个值得展开对照的张力。{ev_text}你的回应点出了单靠书内视角难以穷尽的边界。\n\n"
             "把这一问题放进跨书参照系中看，通常会面临竞争性解释：一类强调个体理性与判断力，另一类强调制度激励、结构约束与外部偶然性。"
-            f"针对「{topic['title']}」，如果结合你书库里的其他相关书目来对撞，你更看重哪一项决定性变量？"
+            f"针对「{topic['title']}」，如果结合你书库里的其他相关书目来对撞，你更看重哪一项决定性变量？\n\n"
+            f"{next_hint}"
         )
     return (
         f"围绕「{topic['title']}」，当前阶段判断可以整理为三点：\n\n"
         f"1. **原书立足点**：{cited_quotes[0]['quote_text'] if cited_quotes else topic['title']}。\n"
         f"2. **你的推进**：{user_message}。\n"
         "3. **待续边界**：制度约束、个体选择与具体语境之间的张力，可继续结合书库内其他书目对照核验。\n\n"
-        "如需继续深入可随时追问；若本议题已充分厘清，可切至下一条线索或更新笔记。"
+        "本议题可就此结束并写入笔记；如需继续澄清、提出反例或切换下一议题，也可随时继续。"
     )
 
 
@@ -398,6 +513,7 @@ def stream_dialogue_turn(
     cited_ev_ids = [eid for eid in (topic.get("evidence_ids") or []) if eid in ev_map]
     cited_quotes = [ev_map[eid] for eid in cited_ev_ids]
     stage_label = dict(STAGES).get(current_stage, current_stage)
+    stage_options = get_dialogue_stage_options(current_stage)
 
     yield {
         "event": "meta",
@@ -406,6 +522,7 @@ def stream_dialogue_turn(
             "topic_title": topic["title"],
             "stage": current_stage,
             "stage_label": stage_label,
+            "available_next_stages": stage_options,
             "cited_evidence": [
                 {
                     "id": e["id"],
@@ -480,6 +597,8 @@ def stream_dialogue_turn(
             "mode": mode,
             "turn": saved_turn,
             "session": updated_session,
+            "available_next_stages": stage_options,
+            "can_conclude": current_stage == "synthesize",
         },
     }
 

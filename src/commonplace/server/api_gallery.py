@@ -10,12 +10,13 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
 from ..config import (
+    NotesDirResolution,
     add_ignored_book,
-    clear_ignored_books,
-    remove_ignored_book,
+    inspect_notes_dir_differences,
+    resolve_notes_dir,
+    restore_books,
     save_app_config,
 )
-from ..demo import seed_demo_library
 from ..gallery import (
     build_gallery_from_repo,
     build_gallery_from_vault,
@@ -38,23 +39,39 @@ class RestoreBookRequest(BaseModel):
     all: bool = False
 
 
-def _resolve_active_vault(rt: AppRuntime) -> Path | None:
+def _resolve_active_notes_dir(rt: AppRuntime) -> tuple[Path | None, NotesDirResolution]:
     if rt.vault_dir:
-        p = Path(rt.vault_dir).expanduser().resolve()
-        if p.is_dir():
-            return p
-    cfg_vault = str((rt.config().get("exporters") or {}).get("obsidian_vault") or "").strip()
-    if cfg_vault:
-        p = Path(cfg_vault).expanduser().resolve()
-        if p.is_dir():
-            return p
-    return None
+        resolution = resolve_notes_dir(rt.config(), vault_override=rt.vault_dir, folder_override="")
+        if resolution.notes_dir and resolution.notes_dir.is_dir():
+            return resolution.notes_dir, resolution
+    resolution = resolve_notes_dir(rt.config())
+    if resolution.notes_dir and resolution.notes_dir.is_dir():
+        return resolution.notes_dir, resolution
+    return None, resolution
 
 
-def _load_gallery_payload(rt: AppRuntime, *, fetch_online: bool = False) -> dict[str, Any]:
+def _resolve_active_vault(rt: AppRuntime) -> Path | None:
+    active, _ = _resolve_active_notes_dir(rt)
+    return active
+
+
+def _load_gallery_payload(
+    rt: AppRuntime,
+    *,
+    fetch_online: bool = False,
+    extra_legacy_dirs: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     cache_dir = rt.paths.home / "cache" / "covers"
     ignored_books = rt.config().get("ignored_books")
-    vault = _resolve_active_vault(rt)
+    vault, resolution = _resolve_active_notes_dir(rt)
+    legacy_dirs = list(resolution.legacy_dirs)
+    seen_paths = {item["path"] for item in legacy_dirs}
+    for item in extra_legacy_dirs or []:
+        if item["path"] not in seen_paths:
+            legacy_dirs.append(item)
+            seen_paths.add(item["path"])
+    dir_warnings = [item["message"] for item in legacy_dirs]
+
     if vault is not None:
         payload = build_gallery_from_vault(
             vault,
@@ -62,7 +79,13 @@ def _load_gallery_payload(rt: AppRuntime, *, fetch_online: bool = False) -> dict
             fetch_online=fetch_online,
             ignored_books=ignored_books,
         )
-        return {**payload, "demo_mode": rt.demo_mode}
+        return {
+            **payload,
+            "notes_dir": str(vault),
+            "legacy_dirs": legacy_dirs,
+            "directory_warnings": dir_warnings,
+            "demo_mode": rt.demo_mode,
+        }
 
     label = "示例书房" if rt.demo_mode else "本地书库"
     payload = build_gallery_from_repo(
@@ -73,7 +96,13 @@ def _load_gallery_payload(rt: AppRuntime, *, fetch_online: bool = False) -> dict
         vault_dir="",
         ignored_books=ignored_books,
     )
-    return {**payload, "demo_mode": rt.demo_mode}
+    return {
+        **payload,
+        "notes_dir": "",
+        "legacy_dirs": legacy_dirs,
+        "directory_warnings": dir_warnings,
+        "demo_mode": rt.demo_mode,
+    }
 
 
 @router.get("")
@@ -90,18 +119,44 @@ def set_gallery_folder(
     body: FolderUpdateRequest,
     rt: AppRuntime = Depends(get_runtime),
 ) -> dict[str, Any]:
+    prev_dir = _resolve_active_vault(rt)
+    prev_folder = str((rt.config().get("exporters") or {}).get("obsidian_folder") or "阅读")
     raw = body.vault_dir.strip()
+    extra_legacy: list[dict[str, Any]] = []
     if raw:
         target = Path(raw).expanduser().resolve()
         if not target.is_dir():
             raise HTTPException(status_code=400, detail=f"找不到指定文件夹：{target}")
-        save_app_config(rt.paths, {"exporters": {"obsidian_vault": str(target)}})
+        save_app_config(
+            rt.paths,
+            {
+                "exporters": {
+                    "obsidian_notes_dir": str(target),
+                    "obsidian_vault": str(target),
+                    "obsidian_folder": "",
+                }
+            },
+        )
         rt.vault_dir = target
+        extra_legacy = inspect_notes_dir_differences(
+            target,
+            legacy_folder_name=prev_folder or "阅读",
+            previous_dir=prev_dir,
+        )
     else:
-        save_app_config(rt.paths, {"exporters": {"obsidian_vault": ""}})
+        save_app_config(
+            rt.paths,
+            {
+                "exporters": {
+                    "obsidian_notes_dir": "",
+                    "obsidian_vault": "",
+                    "obsidian_folder": "阅读",
+                }
+            },
+        )
         rt.vault_dir = None
 
-    payload = _load_gallery_payload(rt, fetch_online=False)
+    payload = _load_gallery_payload(rt, fetch_online=False, extra_legacy_dirs=extra_legacy)
     return {"ok": True, **payload}
 
 
@@ -112,7 +167,7 @@ def remove_gallery_book(
     external_id: str = Query(default=""),
     rt: AppRuntime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    """移出书架：正式本地书库模式删除数据库记录并写入忽略列表；vault 与示例书房模式仅写入忽略列表以便随时恢复。"""
+    """隐藏书目，保留原有笔记及关联记录。"""
     vault = _resolve_active_vault(rt)
     if vault is not None:
         ref = find_vault_book_ref(vault, book_id=book_id, title=title, external_id=external_id)
@@ -145,7 +200,7 @@ def remove_gallery_book(
             "title": str(book.get("title_clean") or book.get("title") or title.strip()),
             "author": str(book.get("author") or ""),
             "source_mode": mode_tag,
-            "deleted_from_db": not rt.demo_mode,
+            "deleted_from_db": False,
         }
         add_ignored_book(
             rt.paths,
@@ -155,8 +210,6 @@ def remove_gallery_book(
             author=removed_info["author"],
             source_mode=mode_tag,
         )
-        if not rt.demo_mode:
-            rt.repo.delete_book(book["id"])
 
     payload = _load_gallery_payload(rt, fetch_online=False)
     return {"ok": True, "removed": removed_info, **payload}
@@ -167,22 +220,13 @@ def restore_gallery_book(
     body: RestoreBookRequest,
     rt: AppRuntime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    """从忽略列表恢复书目（vault 与示例书房模式立即重现；正式本地书库模式解除忽略限制以便重新同步）。"""
-    if body.all:
-        clear_ignored_books(rt.paths)
-    else:
-        if not (body.book_id.strip() or body.title.strip() or body.external_id.strip()):
-            raise HTTPException(status_code=400, detail="请提供 book_id、title、external_id 或设置 all=true。")
-        remove_ignored_book(
-            rt.paths,
-            external_id=body.external_id,
-            title=body.title,
-            book_id=body.book_id,
-        )
-    if rt.demo_mode and _resolve_active_vault(rt) is None and len(rt.repo.list_books()) < 5:
-        seed_demo_library(rt.repo, force_reset=True)
-    payload = _load_gallery_payload(rt, fetch_online=False)
-    return {"ok": True, **payload}
+    """解除隐藏，直接显示原书及原有记录。"""
+    try:
+        result = restore_books(rt.paths, book_id=body.book_id, external_id=body.external_id,
+                               title=body.title, restore_all=body.all)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {**result, **_load_gallery_payload(rt, fetch_online=False)}
 
 
 @router.get("/standalone.html", response_class=HTMLResponse)

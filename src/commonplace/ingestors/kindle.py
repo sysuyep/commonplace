@@ -10,7 +10,7 @@ from html.parser import HTMLParser
 from typing import Any
 
 from ..models import NormalizedBookPayload, NormalizedChapter, NormalizedEvidence
-from .base import parse_flexible_date, stable_hash
+from .base import StableUidTracker, parse_flexible_date, stable_hash
 
 CLIPPING_SEP = "=========="
 TITLE_AUTHOR_RE = re.compile(r"^(?P<title>.+?)\s*[\(\（](?P<author>[^)\）]+)[\)\）]\s*$")
@@ -120,12 +120,21 @@ def parse_kindle_clippings(raw_text: str) -> list[NormalizedBookPayload]:
                     attached_notes.add(n_idx)
 
         evidence: list[NormalizedEvidence] = []
+        hl_tracker = StableUidTracker("kclip", book_key=title)
+        note_tracker = StableUidTracker("kclip_note", book_key=title)
         for hl in highlights:
-            uid = f"kclip:{stable_hash(title, hl['location'], hl['body'][:64])}"
+            kind = "thought" if hl["thought"] else "highlight"
+            uid = hl_tracker.next_uid(
+                kind=kind,
+                chapter_title="Kindle 剪贴集",
+                location=hl["location"],
+                quote_text=hl["body"],
+                thought_text=hl["thought"],
+            )
             evidence.append(
                 NormalizedEvidence(
                     source_uid=uid,
-                    kind="thought" if hl["thought"] else "highlight",
+                    kind=kind,
                     chapter_title="Kindle 剪贴集",
                     quote_text=hl["body"],
                     thought_text=hl["thought"],
@@ -136,7 +145,12 @@ def parse_kindle_clippings(raw_text: str) -> list[NormalizedBookPayload]:
         for n_idx, note in enumerate(notes):
             if n_idx in attached_notes:
                 continue
-            uid = f"kclip_note:{stable_hash(title, note['location'], note['body'][:64])}"
+            uid = note_tracker.next_uid(
+                kind="note",
+                chapter_title="Kindle 剪贴集",
+                location=note["location"],
+                thought_text=note["body"],
+            )
             evidence.append(
                 NormalizedEvidence(
                     source_uid=uid,
@@ -197,6 +211,19 @@ class _KindleNotebookHTMLParser(HTMLParser):
                 self.items.append((cls, text))
 
 
+def _locations_compatible(
+    prev_range: tuple[int, int, str],
+    note_range: tuple[int, int, str],
+) -> bool:
+    p_start, p_end, p_str = prev_range
+    n_start, n_end, n_str = note_range
+    if p_start > 0 and n_start > 0:
+        return (p_start - 2) <= n_start <= (p_end + 5) or (n_start - 2) <= p_start <= (n_end + 5)
+    if p_str and n_str:
+        return p_str == n_str
+    return False
+
+
 def parse_kindle_notebook_html(raw_html: str) -> NormalizedBookPayload:
     """解析 Kindle App / 设备导出的 Notebook HTML 文件（带完整章节标题）。"""
     parser = _KindleNotebookHTMLParser()
@@ -207,7 +234,10 @@ def parse_kindle_notebook_html(raw_html: str) -> NormalizedBookPayload:
     current_chapter = "未分章节"
     chapters_seen: list[str] = []
     evidence: list[NormalizedEvidence] = []
+    uid_tracker = StableUidTracker("khtml", book_key=title)
     pending_heading = ""
+    last_highlight_range: tuple[int, int, str] = (0, 0, "")
+    last_highlight_chapter = ""
 
     for cls, text in parser.items:
         if cls == "sectionHeading":
@@ -215,26 +245,51 @@ def parse_kindle_notebook_html(raw_html: str) -> NormalizedBookPayload:
             if current_chapter not in chapters_seen:
                 chapters_seen.append(current_chapter)
             pending_heading = ""
+            last_highlight_range = (0, 0, "")
+            last_highlight_chapter = ""
         elif cls == "noteHeading":
             pending_heading = text
         elif cls == "noteText":
             is_note = "note" in pending_heading.lower() or "笔记" in pending_heading
-            _, _, loc_str = _parse_loc_range(pending_heading)
-            if is_note and evidence and not evidence[-1].thought_text:
+            loc_range = _parse_loc_range(pending_heading)
+            _, _, loc_str = loc_range
+            can_attach = (
+                is_note
+                and bool(evidence)
+                and last_highlight_chapter == current_chapter
+                and evidence[-1].chapter_title == current_chapter
+                and bool(evidence[-1].quote_text)
+                and not evidence[-1].thought_text
+                and _locations_compatible(last_highlight_range, loc_range)
+            )
+            if can_attach:
                 evidence[-1].thought_text = text
                 evidence[-1].kind = "thought"
+                last_highlight_range = (0, 0, "")
             else:
-                uid = f"khtml:{stable_hash(title, current_chapter, loc_str, text[:64])}"
+                kind = "note" if is_note else "highlight"
+                uid = uid_tracker.next_uid(
+                    kind=kind,
+                    chapter_title=current_chapter,
+                    location=loc_str,
+                    quote_text="" if is_note else text,
+                    thought_text=text if is_note else "",
+                )
                 evidence.append(
                     NormalizedEvidence(
                         source_uid=uid,
-                        kind="note" if is_note else "highlight",
+                        kind=kind,
                         chapter_title=current_chapter,
                         quote_text="" if is_note else text,
                         thought_text=text if is_note else "",
                         location=loc_str,
                     )
                 )
+                if not is_note:
+                    last_highlight_range = loc_range
+                    last_highlight_chapter = current_chapter
+                else:
+                    last_highlight_range = (0, 0, "")
             pending_heading = ""
 
     chapters = [
@@ -270,6 +325,8 @@ def parse_kindle_notebook_csv(raw_csv: str, *, title_hint: str = "", author_hint
             author = re.sub(r"^by\s+", "", row[0].strip(), flags=re.I)
 
     evidence: list[NormalizedEvidence] = []
+    uid_tracker = StableUidTracker("kcsv", book_key=title)
+    last_highlight_range: tuple[int, int, str] = (0, 0, "")
     for row in rows[header_idx + 1 :]:
         if len(row) < 4:
             continue
@@ -279,21 +336,40 @@ def parse_kindle_notebook_csv(raw_csv: str, *, title_hint: str = "", author_hint
         if not text:
             continue
         is_note = "note" in ann_type or "笔记" in ann_type
-        if is_note and evidence and not evidence[-1].thought_text:
+        loc_range = _parse_loc_range(location)
+        if not loc_range[2] and location:
+            loc_range = (loc_range[0], loc_range[1], location)
+        can_attach = (
+            is_note
+            and bool(evidence)
+            and bool(evidence[-1].quote_text)
+            and not evidence[-1].thought_text
+            and _locations_compatible(last_highlight_range, loc_range)
+        )
+        if can_attach:
             evidence[-1].thought_text = text
             evidence[-1].kind = "thought"
+            last_highlight_range = (0, 0, "")
             continue
-        uid = f"kcsv:{stable_hash(title, location, text[:64])}"
+        kind = "note" if is_note else "highlight"
+        uid = uid_tracker.next_uid(
+            kind=kind,
+            chapter_title="Kindle 笔记",
+            location=location,
+            quote_text="" if is_note else text,
+            thought_text=text if is_note else "",
+        )
         evidence.append(
             NormalizedEvidence(
                 source_uid=uid,
-                kind="note" if is_note else "highlight",
+                kind=kind,
                 chapter_title="Kindle 笔记",
                 quote_text="" if is_note else text,
                 thought_text=text if is_note else "",
                 location=location,
             )
         )
+        last_highlight_range = loc_range if not is_note else (0, 0, "")
 
     return NormalizedBookPayload(
         source_platform="kindle_csv",

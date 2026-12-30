@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .config import DEMO_SEED_FILE, load_default_providers_doc
+from .config import AppPaths, DEMO_SEED_FILE, is_demo_home, load_default_providers_doc
 from .ingestors.base import evidence_fingerprint, score_ambiguity
 from .sources.link_templates import build_lookup_links, validate_providers_config
 from .storage.repository import LibraryRepository
@@ -18,29 +18,37 @@ def seed_demo_library(
     *,
     seed_file: Path | None = None,
     force_reset: bool = False,
+    demo_paths: AppPaths | None = None,
 ) -> dict[str, Any]:
     """加载五部对照演示书、跨书脉络、多场圆桌对谈与年度思想体检。"""
     source_path = seed_file or DEMO_SEED_FILE
     if not source_path.is_file():
         raise FileNotFoundError(f"找不到演示数据文件：{source_path}")
 
+    if force_reset and (
+        not demo_paths or not demo_paths.demo_mode
+        or demo_paths.db_file != repo.db.db_path
+        or not is_demo_home(demo_paths.home)
+        or demo_paths.db_file != demo_paths.home / "library.db"
+        or demo_paths.home.resolve() != demo_paths.home
+        or demo_paths.db_file.is_symlink() or demo_paths.db_file.stat().st_nlink != 1
+    ):
+        raise PermissionError("仅允许重置独立的演示书库。")
+
     existing_books = repo.list_books()
-    legacy_demo_ids = {"demo_wealth", "demo_meditations", "demo_on_liberty"}
-    is_legacy_demo_only = bool(existing_books) and {b["id"] for b in existing_books} == legacy_demo_ids
-    if existing_books and not force_reset and not is_legacy_demo_only:
+    if existing_books and not force_reset:
         return {"seeded": False, "book_count": len(existing_books)}
 
-    if force_reset or is_legacy_demo_only:
-        for b in existing_books:
-            repo.delete_book(b["id"])
-        with repo.db.transaction() as conn:
-            conn.execute("DELETE FROM topic_cards")
-            conn.execute("DELETE FROM roundtable_sessions")
-            conn.execute("DELETE FROM annual_checkups")
-
     bundle = json.loads(source_path.read_text(encoding="utf-8"))
-
     books_list = list(bundle.get("books") or [])
+    if not books_list:
+        raise ValueError("演示数据中没有书籍，已取消重置。")
+    if force_reset:
+        with repo.db.transaction() as conn:
+            for table in ("evidence_fts", "threads_fts", "books", "topic_cards",
+                          "roundtable_sessions", "annual_checkups", "weread_review_checkpoints"):
+                conn.execute(f"DELETE FROM {table}")
+
     # 倒序写入配合微小时序差，使书架按预设策展顺序呈现（《穷查理宝典》居首）
     for book_data in reversed(books_list):
         book_id, _ = repo.upsert_book(
