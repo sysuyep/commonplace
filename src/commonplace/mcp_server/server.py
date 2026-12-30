@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import __version__
-from ..config import get_app_paths, load_app_config, load_providers_config
+from ..config import get_app_paths, load_app_config, load_providers_config, restore_books
 from ..context import build_l1_context_pack, identify_ambiguous_highlights
 from ..demo import seed_demo_library
 from ..exporters import (
@@ -27,7 +27,7 @@ from ..exporters import (
     preview_obsidian_export,
 )
 from ..gallery import build_gallery_from_repo, build_gallery_from_vault, write_gallery_html
-from ..ingestors import auto_parse_input, read_apple_books_sqlite, sync_book_payload
+from ..ingestors import auto_parse_input, read_apple_books_sqlite, sync_book_payloads
 from ..sources import resolve_all_book_sources
 from ..storage import Database, LibraryRepository
 from ..synthesis import (
@@ -48,6 +48,18 @@ TOOLS_SPEC: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {},
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "restore_book",
+        "description": "根据书目编号、来源编号或书名恢复隐藏的书目，也可明确选择恢复全部。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "book_id": {"type": "string"}, "external_id": {"type": "string"},
+                "title": {"type": "string"}, "all": {"type": "boolean", "default": False},
+            },
             "additionalProperties": False,
         },
     },
@@ -287,7 +299,12 @@ class ReadingSynthesisMCPServer:
 
     def call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name == "list_books":
-            return {"ok": True, "books": self.repo.list_books()}
+            return {"ok": True, "books": self.repo.list_visible_books()}
+
+        if name == "restore_book":
+            return restore_books(self.paths, book_id=str(args.get("book_id") or ""),
+                                 external_id=str(args.get("external_id") or ""),
+                                 title=str(args.get("title") or ""), restore_all=args.get("all") is True)
 
         if name == "import_reading_notes":
             if args.get("apple_books"):
@@ -310,10 +327,10 @@ class ReadingSynthesisMCPServer:
                     title_hint=str(args.get("title_hint") or ""),
                     author_hint=str(args.get("author_hint") or ""),
                 )
-            diffs = [asdict(sync_book_payload(self.repo, p)) for p in payloads]
-            if len(self.repo.list_books()) >= 2:
+            result = sync_book_payloads(self.repo, payloads)
+            if result["imported_count"] and len(self.repo.list_visible_books()) >= 2:
                 scan_cross_book_resonance(self.repo, llm_config=None)
-            return {"ok": True, "imported_count": len(diffs), "results": diffs}
+            return result
 
         if name == "resolve_book_sources":
             book_id = str(args["book_id"])

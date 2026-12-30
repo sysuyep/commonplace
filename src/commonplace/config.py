@@ -66,6 +66,7 @@ class AppPaths:
     book_cache_dir: Path
     uploads_dir: Path
     exports_dir: Path
+    demo_mode: bool = False
 
     def ensure_dirs(self) -> None:
         for directory in (
@@ -75,6 +76,14 @@ class AppPaths:
             self.exports_dir,
         ):
             directory.mkdir(parents=True, exist_ok=True)
+
+
+_DEMO_MARKER = ".commonplace-demo"
+
+
+def is_demo_home(home: Path) -> bool:
+    marker = home / _DEMO_MARKER
+    return not marker.is_symlink() and marker.is_file() and marker.read_bytes() == b"commonplace-demo-v1\n"
 
 
 _HOME_INIT_FILES = ("library.db", "config.json", "providers.json")
@@ -155,7 +164,20 @@ def resolve_home_dir(override: str | Path | None = None, *, demo: bool = False) 
                 elif not _has_real_user_state(primary) and _has_real_user_state(legacy):
                     use_legacy = True
             base = legacy if use_legacy else primary
-    return base / "demo" if demo and base.name != "demo" else base
+    if not demo:
+        if is_demo_home(base):
+            raise PermissionError("该目录为演示书库，请为个人书库选择独立目录。")
+        return base
+    # 旧目录即使名为 demo，也可能存放正式书库。未明确标记的旧数据原地保留。
+    for home in (base / "demo", base / "demo-isolated"):
+        if home.is_symlink() or any(
+            path.is_symlink() or (path.exists() and path.stat().st_nlink > 1)
+            for path in (home / name for name in _HOME_INIT_FILES)
+        ):
+            raise PermissionError("演示书库需要独立目录和独立文件，请检查目录设置。")
+        if is_demo_home(home) or not _has_initialized_home_files(home):
+            return home
+    raise PermissionError("演示目录中已有其他书库，请指定独立目录。")
 
 
 def migrate_legacy_home(
@@ -282,7 +304,17 @@ def migrate_legacy_home(
 
 def get_app_paths(override: str | Path | None = None, *, demo: bool = False) -> AppPaths:
     home = resolve_home_dir(override, demo=demo)
-    paths = AppPaths(
+    paths = paths_for_home(home, demo=demo)
+    paths.ensure_dirs()
+    if demo and not is_demo_home(home):
+        with (home / _DEMO_MARKER).open("xb") as marker:
+            marker.write(b"commonplace-demo-v1\n")
+    return paths
+
+
+def paths_for_home(home: Path, *, demo: bool = False) -> AppPaths:
+    """从已打开的书库定位同目录配置，不切换书库或创建目录。"""
+    return AppPaths(
         home=home,
         config_file=home / "config.json",
         providers_file=home / "providers.json",
@@ -290,9 +322,8 @@ def get_app_paths(override: str | Path | None = None, *, demo: bool = False) -> 
         book_cache_dir=home / "cache" / "books",
         uploads_dir=home / "uploads",
         exports_dir=home / "exports",
+        demo_mode=demo,
     )
-    paths.ensure_dirs()
-    return paths
 
 
 def _deep_merge(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
@@ -544,12 +575,15 @@ def is_book_ignored(
     external_id: str = "",
     title: str = "",
     title_clean: str = "",
+    book_id: str = "",
 ) -> bool:
     """按 external_book_id 或规范化主书名判断书籍是否处于忽略列表中。"""
     if not ignored_books:
         return False
     norm = normalize_ignored_books(ignored_books)
     eid = str(external_id or "").strip()
+    if book_id and any(entry["book_id"] == book_id for entry in norm["entries"]):
+        return True
     if eid and eid in norm["external_ids"]:
         return True
     ignored_title_keys = {t.casefold() for t in norm["titles"]}
@@ -672,3 +706,18 @@ def clear_ignored_books(paths: AppPaths) -> dict[str, Any]:
     empty = {"external_ids": [], "titles": [], "entries": []}
     save_app_config(paths, {"ignored_books": empty})
     return empty
+
+
+def restore_books(
+    paths: AppPaths, *, book_id: str = "", external_id: str = "", title: str = "", restore_all: bool = False,
+) -> dict[str, Any]:
+    """各入口共用的恢复操作，只修改隐藏清单。"""
+    if restore_all is not True and not (book_id.strip() or external_id.strip() or title.strip()):
+        raise ValueError("请选择要恢复的书目，或选择恢复全部书目。")
+    before = get_ignored_books(paths)
+    after = clear_ignored_books(paths) if restore_all is True else remove_ignored_book(
+        paths, book_id=book_id, external_id=external_id, title=title,
+    )
+    count = len(before["entries"]) - len(after["entries"])
+    return {"ok": True, "restored_count": count, "ignored_books": after,
+            "message": f"已解除 {count} 本书的隐藏设置。" if count else "未找到匹配的隐藏书目。"}

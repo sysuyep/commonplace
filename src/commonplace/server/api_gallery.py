@@ -11,11 +11,9 @@ from pydantic import BaseModel
 
 from ..config import (
     add_ignored_book,
-    clear_ignored_books,
-    remove_ignored_book,
+    restore_books,
     save_app_config,
 )
-from ..demo import seed_demo_library
 from ..gallery import (
     build_gallery_from_repo,
     build_gallery_from_vault,
@@ -112,7 +110,7 @@ def remove_gallery_book(
     external_id: str = Query(default=""),
     rt: AppRuntime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    """移出书架：正式本地书库模式删除数据库记录并写入忽略列表；vault 与示例书房模式仅写入忽略列表以便随时恢复。"""
+    """隐藏书目，保留原有笔记及关联记录。"""
     vault = _resolve_active_vault(rt)
     if vault is not None:
         ref = find_vault_book_ref(vault, book_id=book_id, title=title, external_id=external_id)
@@ -145,7 +143,7 @@ def remove_gallery_book(
             "title": str(book.get("title_clean") or book.get("title") or title.strip()),
             "author": str(book.get("author") or ""),
             "source_mode": mode_tag,
-            "deleted_from_db": not rt.demo_mode,
+            "deleted_from_db": False,
         }
         add_ignored_book(
             rt.paths,
@@ -155,8 +153,6 @@ def remove_gallery_book(
             author=removed_info["author"],
             source_mode=mode_tag,
         )
-        if not rt.demo_mode:
-            rt.repo.delete_book(book["id"])
 
     payload = _load_gallery_payload(rt, fetch_online=False)
     return {"ok": True, "removed": removed_info, **payload}
@@ -167,22 +163,13 @@ def restore_gallery_book(
     body: RestoreBookRequest,
     rt: AppRuntime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    """从忽略列表恢复书目（vault 与示例书房模式立即重现；正式本地书库模式解除忽略限制以便重新同步）。"""
-    if body.all:
-        clear_ignored_books(rt.paths)
-    else:
-        if not (body.book_id.strip() or body.title.strip() or body.external_id.strip()):
-            raise HTTPException(status_code=400, detail="请提供 book_id、title、external_id 或设置 all=true。")
-        remove_ignored_book(
-            rt.paths,
-            external_id=body.external_id,
-            title=body.title,
-            book_id=body.book_id,
-        )
-    if rt.demo_mode and _resolve_active_vault(rt) is None and len(rt.repo.list_books()) < 5:
-        seed_demo_library(rt.repo, force_reset=True)
-    payload = _load_gallery_payload(rt, fetch_online=False)
-    return {"ok": True, **payload}
+    """解除隐藏，直接显示原书及原有记录。"""
+    try:
+        result = restore_books(rt.paths, book_id=body.book_id, external_id=body.external_id,
+                               title=body.title, restore_all=body.all)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {**result, **_load_gallery_payload(rt, fetch_online=False)}
 
 
 @router.get("/standalone.html", response_class=HTMLResponse)

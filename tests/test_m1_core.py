@@ -394,3 +394,74 @@ def test_l3_epub_fulltext_alignment(tmp_path: Path) -> None:
     book = repo.get_book(diff.book_id)
     assert book is not None and book["context_level"] == "L3"
 
+
+
+@pytest.mark.parametrize("marked", [False, True])
+def test_repeated_export_preserves_notes_and_frontmatter(tmp_path, marked):
+    try:
+        import yaml
+    except ImportError:
+        yaml = None
+
+    book = {"id": "river", "title": "虚构的河流", "status": "reading"}
+    topic = {"title": "河岸", "source_book_ids": ["river"], "summary": "第一版"}
+    options = dict(target_root=tmp_path, topics=[topic], include_canvas=False)
+    folder = tmp_path / "阅读"
+    paths = [folder / "虚构的河流.md", folder / "主题阅读" / "河岸.md"]
+    if marked:
+        execute_obsidian_export(book, **options)
+    for path in paths:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        text = path.read_text() if marked else "---\n状态: 在读\n---\n\n# 旧文\n"
+        path.write_text(text.replace("---\n", "---\n自定义:\n  状态: 仅供本人\n  记录: [甲, 乙]\n", 1)
+                        + "\n## 我的补充\n\n  保留两个空格。  \n手写的第二行。\n")
+    book["status"] = "finished"
+    topic["summary"] = "第二版"
+    for i in range(2):
+        result = execute_obsidian_export(book, **options)
+        assert result.ok
+        if not marked and i == 0:
+            assert result.warnings
+        for path in paths:
+            text = path.read_text()
+            assert text.startswith("---\n")
+            header = text.split("---\n", 2)[1]
+            assert "自定义:\n  状态: 仅供本人\n  记录: [甲, 乙]\n" in header
+            if yaml:
+                metadata = yaml.safe_load(header)
+                assert metadata["自定义"] == {"状态": "仅供本人", "记录": ["甲", "乙"]}
+            assert text.count("  保留两个空格。  \n手写的第二行。\n") == 1
+            if path == paths[0]:
+                assert "状态: 已读完" in header
+                if yaml:
+                    assert metadata["状态"] == "已读完"
+                assert text.count("<!-- commonplace:start -->") == 1
+            else:
+                assert text.count("第二版") == 1
+                assert "第一版" not in text
+
+
+@pytest.mark.parametrize("broken", ["---\n状态: 在读\n", "<!-- commonplace:start -->\n"])
+def test_export_refuses_uncertain_structure(tmp_path, broken):
+    path = tmp_path / "阅读" / "虚构的河流.md"
+    path.parent.mkdir()
+    path.write_text(broken + "手写正文\n")
+    before = path.read_bytes()
+    result = execute_obsidian_export({"id": "river", "title": "虚构的河流"}, target_root=tmp_path, include_canvas=False)
+    assert result.warnings and not result.ok
+    assert path.read_bytes() == before and str(path) not in result.written_paths
+
+
+def test_export_preserves_invalid_yaml_and_edited_topic(tmp_path):
+    book = {"id": "river", "title": "河流"}
+    topic = {"title": "河岸", "source_book_ids": ["river"], "summary": "初稿"}
+    options = dict(target_root=tmp_path, topics=[topic], include_canvas=False)
+    first = execute_obsidian_export(book, **options)
+    main, card = map(Path, first.written_paths)
+    main.write_text("---\n自定义: [未结束\n---\n手写内容\n")
+    card.write_text(card.read_text().replace("初稿", "初稿\n\n在主题段落内手写。"))
+    before = [p.read_bytes() for p in (main, card)]
+    topic["summary"] = "修订稿"
+    result = execute_obsidian_export(book, **options)
+    assert not result.ok and len(result.warnings) == 2
+    assert [p.read_bytes() for p in (main, card)] == before

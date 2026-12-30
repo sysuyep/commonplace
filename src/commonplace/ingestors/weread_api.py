@@ -56,36 +56,86 @@ class WeReadClient:
                 break
         return all_books
 
-    def fetch_all_reviews(self, book_id: str, max_pages: int = 40) -> dict[str, Any]:
-        aggregated: list[dict[str, Any]] = []
-        synckey = 0
-        total_count = 0
+    def fetch_all_reviews(
+        self, book_id: str, max_pages: int = 40, *, resume: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """仅接续同一本书从首页开始的累计结果，单独的末页不能证明全书完整。"""
+        prior = resume or {}
+        if resume is not None and (prior.get("book_id") != str(book_id)
+                                   or prior.get("is_complete") is not False
+                                   or not isinstance(prior.get("next_cursor"), int)):
+            raise ValueError("续传记录与当前书目不符，请从首页重新同步。")
+        cursor = prior.get("next_cursor", 0)
+        seen = set(prior.get("visited_cursors", []))
+        total = prior.get("totalCount", 0)
+        collected: dict[str, dict[str, Any]] = {}
+
+        def result(reason: str = "") -> dict[str, Any]:
+            return {
+                "book_id": str(book_id), "reviews": list(collected.values()),
+                "totalCount": max(total, len(collected)), "hasMore": int(bool(reason)),
+                "is_complete": not reason, "truncated_reason": reason,
+                "next_cursor": cursor if reason else None, "visited_cursors": sorted(seen),
+            }
+
+        for entry in prior.get("reviews", []):
+            collected[str(entry.get("review", entry)["reviewId"])] = entry
         for _ in range(max_pages):
-            data = self.call("/review/list/mine", bookid=str(book_id), synckey=synckey, count=20)
-            batch = list(data.get("reviews") or [])
-            aggregated.extend(batch)
-            total_count = int(data.get("totalCount") or len(aggregated))
-            if not data.get("hasMore") or not batch:
-                break
-            next_key = data.get("synckey")
-            if next_key is None or next_key == synckey:
-                break
-            synckey = int(next_key)
-        return {"reviews": aggregated, "totalCount": total_count, "hasMore": 0}
+            try:
+                data = self.call("/review/list/mine", bookid=str(book_id), synckey=cursor, count=20)
+            except Exception:
+                return result("interrupted")
+            if not isinstance(data, dict) or not isinstance(data.get("reviews"), list):
+                return result("invalid_page")
+            more = data.get("hasMore")
+            if more not in (0, 1, "0", "1"):
+                return result("invalid_page")
+            if "totalCount" in data:
+                if not str(data["totalCount"]).isdecimal():
+                    return result("invalid_page")
+                total = max(total, int(data["totalCount"]))
+            for entry in data["reviews"]:
+                review = entry.get("review", entry) if isinstance(entry, dict) else None
+                if not isinstance(review, dict) or not review.get("reviewId"):
+                    return result("invalid_review")
+                collected[str(review["reviewId"])] = entry
+            if more in (0, "0"):
+                if len(collected) < total:
+                    return result("count_mismatch")
+                return result()
+            if not data["reviews"]:
+                return result("empty_page")
+            if not str(data.get("synckey")).isdecimal():
+                return result("invalid_cursor")
+            next_key = int(data["synckey"])
+            if next_key == cursor:
+                return result("cursor_stalled")
+            if next_key in seen:
+                return result("cursor_repeated")
+            seen.add(cursor)
+            cursor = next_key
+        return result("max_pages")
 
     def fetch_book_payload(
         self,
         book_id: str,
         *,
         include_crowd_highlights: bool = True,
+        max_pages: int = 40,
+        resume: dict[str, Any] | None = None,
     ) -> NormalizedBookPayload:
         info = self.call("/book/info", bookId=str(book_id))
         chapter_info = self.call("/book/chapterinfo", bookId=str(book_id))
         progress = self.call("/book/getprogress", bookId=str(book_id))
         bookmarks = self.call("/book/bookmarklist", bookId=str(book_id))
-        reviews = self.fetch_all_reviews(str(book_id))
+        if not info.get("bookId") and not (bookmarks.get("book") or {}).get("bookId"):
+            info = {**info, "bookId": str(book_id)}
+        if any(str(item.get("bookId")) != str(book_id) for item in (info, bookmarks.get("book") or {})
+               if item.get("bookId")):
+            raise ValueError("微信读书返回的书目与请求不符。")
+        reviews = self.fetch_all_reviews(str(book_id), max_pages, resume=resume)
         best_bookmarks: dict[str, Any] = {}
-        if include_crowd_highlights:
+        if include_crowd_highlights and reviews["is_complete"]:
             try:
                 best_bookmarks = self.call("/book/bestbookmarks", bookId=str(book_id), chapterUid=0)
             except Exception:
@@ -166,6 +216,7 @@ def build_weread_payload(
             highlight_by_key[(ch_uid, rng)] = ev
 
     raw_reviews = list((reviews_payload or {}).get("reviews") or [])
+    seen_review_ids: set[str] = set()
     for entry in raw_reviews:
         if not isinstance(entry, dict):
             continue
@@ -173,6 +224,9 @@ def build_weread_payload(
         if not isinstance(review, dict) or not review.get("reviewId"):
             continue
         rid = str(review["reviewId"])
+        if rid in seen_review_ids:
+            continue
+        seen_review_ids.add(rid)
         ch_uid = str(review.get("chapterUid") or "")
         rng = str(review.get("range") or "")
         content = str(review.get("content") or "").strip()
@@ -181,6 +235,7 @@ def build_weread_payload(
         if linked is not None and content:
             linked.thought_text = (f"{linked.thought_text}\n{content}").strip()
             linked.kind = "thought"
+            linked.extra.setdefault("review_ids", []).append(rid)
             continue
         evidence.append(
             NormalizedEvidence(
@@ -224,6 +279,22 @@ def build_weread_payload(
         if isinstance(p_book.get("progress"), (int, float)):
             progress_pct = int(p_book["progress"])
 
+    reviews = reviews_payload or {}
+    total = reviews.get("totalCount", len(raw_reviews))
+    complete = (
+        reviews.get("is_complete") is True and reviews.get("hasMore") in (0, "0")
+        and not reviews.get("truncated_reason") and reviews.get("next_cursor") is None
+        and isinstance(reviews.get("reviews"), list)
+        and len(seen_review_ids) == len(raw_reviews)
+        and str(total).isdecimal() and int(total) == len(seen_review_ids)
+        and all(item.quote_text.strip() or item.thought_text.strip() for item in evidence)
+    )
+    reason = reviews.get("truncated_reason") or ("" if complete else "unverified_reviews")
+    if (not isinstance(bookmarks_payload.get("updated"), list)
+            or bookmarks_payload.get("hasMore", 0) not in (0, "0")
+            or len(highlights) != len(bookmarks_payload["updated"])):
+        complete, reason = False, "incomplete_bookmarks"
+
     return NormalizedBookPayload(
         source_platform="weread_api",
         external_book_id=book_id,
@@ -241,7 +312,9 @@ def build_weread_payload(
         chapters=chapters,
         evidence=evidence,
         crowd_evidence=crowd_evidence,
+        review_checkpoint=reviews if reviews.get("is_complete") is False else None,
         metadata={
+            "is_complete": complete, "truncated_reason": reason, "next_cursor": reviews.get("next_cursor"),
             "deepLink": book_meta.get("deepLink", ""),
             "newRating": book_meta.get("newRating"),
             "wordCount": book_meta.get("wordCount"),

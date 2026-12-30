@@ -14,7 +14,7 @@ from pathlib import Path
 import uvicorn
 
 from . import __version__
-from .config import get_app_paths, load_app_config, load_providers_config
+from .config import get_app_paths, load_app_config, load_providers_config, restore_books
 from .demo import seed_demo_library
 from .exporters import (
     execute_enex_export,
@@ -25,7 +25,7 @@ from .exporters import (
     export_book_to_docx,
 )
 from .gallery import build_gallery_from_repo, build_gallery_from_vault, write_gallery_html
-from .ingestors import auto_parse_input, read_apple_books_sqlite, sync_book_payload
+from .ingestors import auto_parse_input, read_apple_books_sqlite, sync_book_payloads
 from .server import create_app
 from .sources import resolve_all_book_sources
 from .storage import Database, LibraryRepository
@@ -115,8 +115,21 @@ def cmd_import(args: argparse.Namespace) -> int:
             title_hint=args.title or "",
             author_hint=args.author or "",
         )
-    results = [asdict(sync_book_payload(repo, p)) for p in payloads]
-    print(json.dumps({"ok": True, "imported": results}, ensure_ascii=False, indent=2))
+    result = sync_book_payloads(repo, payloads)
+    result["imported"] = result.pop("results")
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_restore(args: argparse.Namespace) -> int:
+    paths = get_app_paths(args.home, demo=args.demo)
+    try:
+        result = restore_books(paths, book_id=args.book_id, external_id=args.external_id,
+                               title=args.title, restore_all=args.all)
+    except ValueError as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 2
+    print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 
 
@@ -232,6 +245,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_imp.add_argument("--author", default="")
     p_imp.add_argument("--apple-books", action="store_true", help="在 macOS 上只读导入 Apple Books 全部标注")
     p_imp.set_defaults(func=cmd_import)
+
+    restore = sub.add_parser("restore", help="恢复已隐藏的书目")
+    target = restore.add_mutually_exclusive_group(required=True)
+    target.add_argument("--book-id", default="")
+    target.add_argument("--external-id", default="")
+    target.add_argument("--title", default="")
+    target.add_argument("--all", action="store_true", help="恢复全部隐藏书目")
+    restore.set_defaults(func=cmd_restore)
 
     p_res = sub.add_parser("resolve", help="按 ISBN 与清洗书名生成书目跳转链接与公版/自有库定位结果")
     p_res.add_argument("book_id")

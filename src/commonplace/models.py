@@ -55,6 +55,7 @@ class NormalizedBookPayload:
     evidence: list[NormalizedEvidence] = field(default_factory=list)
     crowd_evidence: list[NormalizedEvidence] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
+    review_checkpoint: dict[str, Any] | None = None
 
 
 @dataclass
@@ -72,6 +73,15 @@ class SyncDiffSummary:
     modified_ids: list[str] = field(default_factory=list)
     deleted_ids: list[str] = field(default_factory=list)
     skipped_ignored: bool = False
+    message: str = ""
+
+    @classmethod
+    def ignored(cls, title: str) -> SyncDiffSummary:
+        return cls(
+            book_id="", title=title, created_book=False, current_evidence=0,
+            added=0, modified=0, deleted=0, crowd_added=0, changed_chapters=[],
+            skipped_ignored=True, message="该书已隐藏，本次已跳过。恢复书目后可重新导入。",
+        )
 
 
 @dataclass

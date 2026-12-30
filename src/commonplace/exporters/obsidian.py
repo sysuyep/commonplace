@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +12,9 @@ from ..models import ExportPreview, ExportResult
 from ..storage.repository import normalize_themes
 from .base import (
     CONTEXT_LEVEL_LABELS,
+    topic_block,
     merge_managed_markdown,
+    merge_note,
     render_evidence_index_markdown,
     render_synthesis_body_markdown,
     safe_filename,
@@ -47,6 +50,14 @@ def _extract_finished_date(book: dict[str, Any]) -> str:
     return ""
 
 
+def _yaml_text(value: str) -> str:
+    if re.fullmatch(r"[a-zA-Z_\u4e00-\u9fff][\w .·、，。；：（）《》-]*", value) and value.lower() not in {
+        "true", "false", "yes", "no", "on", "off", "null",
+    }:
+        return value
+    return json.dumps(value, ensure_ascii=False)
+
+
 def _build_obsidian_header(book: dict[str, Any], *, use_obsidian_callouts: bool = True) -> str:
     ctx_level = str(book.get("context_level") or "L1")
     status_label = "已读完" if book.get("status") == "finished" else "在读"
@@ -61,21 +72,21 @@ def _build_obsidian_header(book: dict[str, Any], *, use_obsidian_callouts: bool 
     finished_date = _extract_finished_date(book)
     frontmatter = [
         "---",
-        f"书名: {book['title']}",
+        f"书名: {_yaml_text(book['title'])}",
     ]
     if author:
-        frontmatter.append(f"作者: {author}")
+        frontmatter.append(f"作者: {_yaml_text(author)}")
     frontmatter.append(f"状态: {status_label}")
     if finished_date:
         frontmatter.append(f"完成日期: {finished_date}")
-    frontmatter.append(f"语境级别: {ctx_level}")
+    frontmatter.append(f"语境级别: {_yaml_text(ctx_level)}")
     if themes:
         frontmatter.append("主题:")
-        frontmatter.extend(f"  - {theme}" for theme in themes)
+        frontmatter.extend(f"  - {_yaml_text(theme)}" for theme in themes)
     frontmatter.extend(
         [
             "标签:",
-            *[f"  - {tag}" for tag in tags],
+            *[f"  - {_yaml_text(tag)}" for tag in tags],
             "---",
             "",
             f"# {book['title']}",
@@ -122,9 +133,12 @@ def render_topic_card_markdown(
         "---",
         "type: 跨书专题卡片",
         "sources:",
-        *[f"  - {t}" for t in source_titles],
+        *[f"  - {_yaml_text(t)}" for t in source_titles],
         "---",
         "",
+    ]
+    header = "\n".join(lines)
+    lines = [
         f"# {card['title']}",
         "",
     ]
@@ -146,7 +160,8 @@ def render_topic_card_markdown(
             else:
                 lines.append(f"- [《{title}》](../{fname}.md)")
         lines.append("")
-    return "\n".join(lines).rstrip() + "\n"
+    block = topic_block("\n".join(lines).rstrip())
+    return f"{header}\n{block}\n\n## 我的补充\n"
 
 
 def build_obsidian_canvas_json(
@@ -324,21 +339,49 @@ def execute_obsidian_export(
 
     root = target_root.expanduser().resolve()
     book_file = root / folder_name / f"{safe_filename(book['title'])}.md"
-    book_file.parent.mkdir(parents=True, exist_ok=True)
-    existing = book_file.read_text(encoding="utf-8") if book_file.is_file() else None
-    merged = merge_managed_markdown(existing, header_markdown=header, synthesis_markdown=synthesis, evidence_markdown=evidence)
-    book_file.write_text(merged, encoding="utf-8")
-    written = [str(book_file)]
+    warnings: list[str] = []
+    written: list[str] = []
+    protected: list[str] = []
 
+    def write_note(path: Path, generated: str) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        staging = None
+        try:
+            original = path.read_bytes() if path.exists() else b""
+            merged, backup = merge_note(original.decode("utf-8"), generated) if original else (generated, False)
+            if backup:
+                copy = path.with_suffix(".md.bak")
+                suffix = 1
+                while copy.exists():
+                    copy = path.with_suffix(f".md.{suffix}.bak")
+                    suffix += 1
+                with copy.open("xb") as stream:
+                    stream.write(original)
+                warnings.append(f"《{path.stem}》缺少自动更新标记，原件已备份至 {copy.name}，手写正文已保留。")
+            with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+                staging = Path(stream.name)
+                stream.write(merged.encode("utf-8"))
+            if (path.read_bytes() if path.exists() else b"") != original:
+                raise ValueError("笔记在导出期间发生更改")
+            staging.replace(path)
+        except (ValueError, OSError):
+            protected.append(str(path))
+            warnings.append(f"无法安全更新《{path.stem}》，已保留原件。请检查文件权限、笔记属性和自动更新标记。")
+        else:
+            written.append(str(path))
+        finally:
+            if staging is not None:
+                staging.unlink(missing_ok=True)
+
+    write_note(book_file, merge_managed_markdown(
+        None, header_markdown=header, synthesis_markdown=synthesis, evidence_markdown=evidence,
+    ))
     books_by_id = {b["id"]: b for b in (all_books or [book])}
     for topic in related_topics:
         topic_file = root / folder_name / "主题阅读" / f"{safe_filename(topic['title'])}.md"
-        topic_file.parent.mkdir(parents=True, exist_ok=True)
-        topic_file.write_text(
-            render_topic_card_markdown(topic, books_by_id, use_obsidian_callouts=use_obsidian_callouts),
-            encoding="utf-8",
-        )
-        written.append(str(topic_file))
+        write_note(topic_file, render_topic_card_markdown(
+            topic, books_by_id, use_obsidian_callouts=use_obsidian_callouts,
+        ))
 
     if include_canvas:
         canvas_file = root / folder_name / "阅读思想星图.canvas"
@@ -352,8 +395,10 @@ def execute_obsidian_export(
         written.append(str(canvas_file))
 
     return ExportResult(
-        ok=True,
+        ok=not protected,
         target="obsidian",
-        message=f"已安全写入 Obsidian（保留手写区），共更新 {len(written)} 个文件。",
+        message=f"已更新 {len(written)} 个文件。" + (f"另有 {len(protected)} 个文件保留原件，未更新。" if protected else ""),
         written_paths=written,
+        warnings=warnings,
+        details={"protected_paths": protected},
     )

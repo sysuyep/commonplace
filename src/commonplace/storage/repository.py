@@ -8,6 +8,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
+from ..config import add_ignored_book, get_ignored_books, is_book_ignored, paths_for_home
 from .db import Database
 from .search import cjk_tokenize
 
@@ -94,6 +95,29 @@ class LibraryRepository:
             item["research_markdown"] = str(meta.get("research_markdown") or "")
             results.append(item)
         return results
+
+    def review_checkpoint(self, external_id: str) -> dict[str, Any] | None:
+        with self.db.transaction() as conn:
+            row = conn.execute(
+                "SELECT checkpoint_json FROM weread_review_checkpoints WHERE external_book_id = ?",
+                (external_id,),
+            ).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def save_review_checkpoint(self, external_id: str, checkpoint: dict[str, Any] | None) -> None:
+        with self.db.transaction() as conn:
+            if checkpoint is None:
+                conn.execute("DELETE FROM weread_review_checkpoints WHERE external_book_id = ?", (external_id,))
+            else:
+                conn.execute("INSERT OR REPLACE INTO weread_review_checkpoints VALUES (?, ?)",
+                             (external_id, json.dumps(checkpoint, ensure_ascii=False)))
+
+    def list_visible_books(self) -> list[dict[str, Any]]:
+        ignored = get_ignored_books(paths_for_home(self.db.db_path.parent))
+        return [book for book in self.list_books() if not is_book_ignored(
+            ignored, book_id=book["id"], external_id=book["external_book_id"],
+            title=book["title"], title_clean=book["title_clean"],
+        )]
 
     def get_book(self, book_id: str) -> dict[str, Any] | None:
         with self.db.transaction() as conn:
@@ -305,11 +329,48 @@ class LibraryRepository:
             return book_id, True
 
     def delete_book(self, book_id: str) -> bool:
+        """兼容旧版插件的移出操作。已隐藏的书无需再次写入配置。"""
+        book = self.get_book(book_id)
+        if not book:
+            return False
+        paths = paths_for_home(self.db.db_path.parent)
+        if not is_book_ignored(get_ignored_books(paths), book_id=book_id):
+            add_ignored_book(paths, book_id=book_id, external_id=book["external_book_id"],
+                             title=book["title_clean"] or book["title"], author=book["author"],
+                             source_mode="library")
+        return True
+
+    def permanently_delete_book(self, book_id: str, *, confirm: bool = False) -> dict[str, int]:
+        """在同一写事务中统计并删除该书和关联记录，保留独立的跨书成果。"""
+        if confirm is not True:
+            raise ValueError("彻底删除前请再次确认。")
         with self.db.transaction() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if not conn.execute("SELECT 1 FROM books WHERE id = ?", (book_id,)).fetchone():
+                return {}
+            counts = {"books": 1}
+            for table in ("chapters", "evidence_items", "context_blocks", "synthesis_threads",
+                          "dialogue_sessions", "idea_sparks", "evidence_fts", "threads_fts"):
+                counts[table] = conn.execute(
+                    f"SELECT COUNT(*) FROM {table} WHERE book_id = ?", (book_id,)
+                ).fetchone()[0]
+            counts["dialogue_turns"] = conn.execute(
+                "SELECT COUNT(*) FROM dialogue_turns WHERE session_id IN "
+                "(SELECT id FROM dialogue_sessions WHERE book_id = ?)", (book_id,)
+            ).fetchone()[0]
+            counts["cross_links"] = conn.execute(
+                "SELECT COUNT(*) FROM cross_links WHERE source_book_id = ? OR target_book_id = ?",
+                (book_id, book_id),
+            ).fetchone()[0]
             conn.execute("DELETE FROM evidence_fts WHERE book_id = ?", (book_id,))
             conn.execute("DELETE FROM threads_fts WHERE book_id = ?", (book_id,))
-            cursor = conn.execute("DELETE FROM books WHERE id = ?", (book_id,))
-            return cursor.rowcount > 0
+            counts["weread_review_checkpoints"] = conn.execute(
+                "DELETE FROM weread_review_checkpoints WHERE external_book_id IN "
+                "(SELECT external_book_id FROM books WHERE id = ? AND source_platform = 'weread_api')",
+                (book_id,),
+            ).rowcount
+            conn.execute("DELETE FROM books WHERE id = ?", (book_id,))
+            return counts
 
     def update_book_fields(self, book_id: str, **fields: Any) -> None:
         if not fields:

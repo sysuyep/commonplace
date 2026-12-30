@@ -3,7 +3,7 @@
 from .apple_books import find_macos_apple_books_dbs, parse_apple_books_export, read_apple_books_sqlite
 from .dedao import parse_dedao_json, parse_dedao_text
 from .kindle import parse_kindle_clippings, parse_kindle_notebook_csv, parse_kindle_notebook_html
-from .sync_service import sync_book_payload
+from .sync_service import sync_book_payload, sync_book_payloads
 from .universal import auto_parse_input, parse_readwise_csv, parse_universal_text
 from .weread_api import WeReadClient, build_weread_payload
 from .weread_text import parse_weread_text
@@ -24,4 +24,5 @@ __all__ = [
     "parse_weread_text",
     "read_apple_books_sqlite",
     "sync_book_payload",
+    "sync_book_payloads",
 ]

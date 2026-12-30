@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from .. import __version__
-from ..config import sanitize_config_for_ui, save_app_config, save_providers_config
+from ..config import clear_ignored_books, sanitize_config_for_ui, save_app_config, save_providers_config
 from ..demo import seed_demo_library
 from ..ingestors import find_macos_apple_books_dbs
 from ..llm import LLMClient
@@ -115,5 +115,11 @@ def api_update_providers(req: ProvidersUpdateRequest, rt: AppRuntime = Depends(g
 
 @router.post("/demo/reset")
 def api_demo_reset(rt: AppRuntime = Depends(get_runtime)) -> dict[str, Any]:
-    res = seed_demo_library(rt.repo, force_reset=True)
+    if not rt.demo_mode:
+        raise HTTPException(status_code=403, detail="仅演示模式允许重置示例书房，个人书库未更改。")
+    try:
+        res = seed_demo_library(rt.repo, force_reset=True, demo_paths=rt.paths)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail="无法确认演示书库独立存放，已取消重置。") from exc
+    clear_ignored_books(rt.paths)
     return {"ok": True, **res}

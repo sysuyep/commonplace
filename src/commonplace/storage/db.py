@@ -12,6 +12,11 @@ PRAGMA foreign_keys = ON;
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
 
+CREATE TABLE IF NOT EXISTS weread_review_checkpoints (
+    external_book_id TEXT PRIMARY KEY,
+    checkpoint_json TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS books (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,

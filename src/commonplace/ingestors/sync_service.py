@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from typing import Any
 
-from ..config import is_book_ignored
+from ..config import get_ignored_books, is_book_ignored, paths_for_home
 from ..models import NormalizedBookPayload, SyncDiffSummary
 from ..sources.title_normalizer import clean_book_title, parse_isbn_pair
 from ..storage.repository import LibraryRepository
@@ -28,24 +29,6 @@ def sync_book_payload(
         isbn10 = payload.isbn10.strip()
 
     ext_id = payload.external_book_id or stable_hash(payload.source_platform, title_clean, payload.author)
-    if ignored_books and is_book_ignored(
-        ignored_books,
-        external_id=ext_id,
-        title=title,
-        title_clean=title_clean,
-    ):
-        return SyncDiffSummary(
-            book_id="",
-            title=title,
-            created_book=False,
-            current_evidence=0,
-            added=0,
-            modified=0,
-            deleted=0,
-            crowd_added=0,
-            changed_chapters=[],
-            skipped_ignored=True,
-        )
     existing = repo.find_book_by_identity(
         source_platform=payload.source_platform,
         external_book_id=ext_id,
@@ -53,6 +36,30 @@ def sync_book_payload(
         title_clean=title_clean,
         author=payload.author,
     )
+
+    if ignored_books is None:
+        ignored_books = get_ignored_books(paths_for_home(repo.db.db_path.parent))
+    if is_book_ignored(
+        ignored_books,
+        external_id=ext_id,
+        title=title,
+        title_clean=title_clean,
+    ) or (existing and is_book_ignored(
+        ignored_books, book_id=existing["id"], external_id=existing["external_book_id"],
+        title=existing["title"], title_clean=existing["title_clean"],
+    )):
+        return SyncDiffSummary.ignored(title)
+    if payload.source_platform == "weread_api":
+        # 分页中断时连同位置的想法也可能只读到一部分，暂不覆盖任何已有记录。
+        if (payload.metadata.get("is_complete") is False or payload.metadata.get("truncated_reason")
+                or payload.metadata.get("next_cursor") is not None or payload.review_checkpoint is not None):
+            return SyncDiffSummary(
+                book_id=existing["id"] if existing else "", title=title, created_book=False,
+                current_evidence=len(repo.get_evidence_by_book(existing["id"])) if existing else 0,
+                added=0, modified=0, deleted=0, crowd_added=0, changed_chapters=[],
+                message="微信读书记录尚未读取完整，书库未更改。请继续同步。",
+            )
+        mark_missing_deleted = mark_missing_deleted and payload.metadata.get("is_complete") is True
 
     book_data: dict[str, Any] = {
         "id": existing["id"] if existing else None,
@@ -189,3 +196,11 @@ def sync_book_payload(
         modified_ids=personal_diff["modified_ids"],
         deleted_ids=personal_diff["deleted_ids"],
     )
+
+
+def sync_book_payloads(repo: LibraryRepository, payloads: list[NormalizedBookPayload]) -> dict[str, Any]:
+    """同一批导入共用隐藏清单，并区分实际导入与跳过的数量。"""
+    ignored = get_ignored_books(paths_for_home(repo.db.db_path.parent))
+    results = [asdict(sync_book_payload(repo, payload, ignored_books=ignored)) for payload in payloads]
+    skipped = sum(item["skipped_ignored"] for item in results)
+    return {"ok": True, "imported_count": len(results) - skipped, "skipped_count": skipped, "results": results}

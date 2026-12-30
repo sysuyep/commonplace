@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from collections import defaultdict
 from typing import Any
@@ -181,6 +182,160 @@ def render_synthesis_body_markdown(
     return "\n".join(lines).rstrip()
 
 
+TOPIC_START = "<!-- commonplace-topic:start -->"
+TOPIC_END = "<!-- commonplace-topic:end -->"
+_MARKERS = {
+    SYNTHESIS_START: SYNTHESIS_END, LEGACY_SYNTHESIS_START: LEGACY_SYNTHESIS_END,
+    EVIDENCE_START: EVIDENCE_END, LEGACY_EVIDENCE_START: LEGACY_EVIDENCE_END,
+    TOPIC_START: TOPIC_END,
+}
+_CURRENT = {LEGACY_SYNTHESIS_START: SYNTHESIS_START, LEGACY_EVIDENCE_START: EVIDENCE_START}
+
+
+def topic_block(content: str) -> str:
+    """记录自动生成内容的校验值，以便识别区内手写修改。"""
+    digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    return f"{TOPIC_START}\n<!-- generated:{digest} -->\n\n{content}\n\n{TOPIC_END}"
+
+
+def _frontmatter(text: str) -> tuple[str, str]:
+    opening = re.match(r"\A---[ \t]*\r?\n", text)
+    if not opening:
+        return "", text
+    closing = re.compile(r"^(?:---|\.\.\.)[ \t]*(?:\r?\n|\Z)", re.M).search(text, opening.end())
+    if not closing:
+        raise ValueError("笔记开头的属性区没有结束标记")
+    return text[opening.end():closing.start()], text[closing.end():]
+
+
+def _merge_properties(old: str, new: str) -> str:
+    """仅替换顶层受管字段，原样保留自定义字段、嵌套值和注释。"""
+    if not old:
+        return new
+    # 环境提供 YAML 解析器时复核完整语法，不将属性重新序列化，以免丢失注释。
+    try:
+        import yaml
+    except ImportError:
+        for line in old.splitlines():
+            value = line.partition(":")[2].strip()
+            for opening, closing in (("[", "]"), ("{", "}"), ('"', '"'), ("'", "'")):
+                if value.startswith(opening) and not value.endswith(closing):
+                    raise ValueError("笔记属性值不完整")
+    else:
+        try:
+            yaml.compose(old, Loader=yaml.SafeLoader)
+        except yaml.YAMLError as exc:
+            raise ValueError("笔记属性格式有误") from exc
+    key_pattern = re.compile(r"""^(?:"([^"]+)"|'([^']+)'|([^\s:#][^:]*?))[ \t]*:(?=\s|$)""")
+
+    def fields(raw: str) -> dict[str, tuple[int, int]]:
+        result = {}
+        lines = raw.splitlines(keepends=True)
+        i = 0
+        while i < len(lines):
+            line = lines[i]
+            if not line.strip() or line.lstrip().startswith("#"):
+                i += 1
+                continue
+            match = key_pattern.match(line)
+            if not match:
+                raise ValueError("笔记属性结构无法确认")
+            key = next(v for v in match.groups() if v is not None)
+            if key in result:
+                raise ValueError("笔记属性中有重复字段")
+            start = i
+            i += 1
+            while i < len(lines) and lines[i].startswith((" ", "- ")):
+                i += 1
+            result[key] = (start, i)
+        return result
+
+    old_fields, new_fields = fields(old), fields(new)
+    lines, fresh = old.splitlines(keepends=True), new.splitlines(keepends=True)
+    for key, (start, end) in new_fields.items():
+        value = "".join(fresh[start:end])
+        if key not in old_fields:
+            lines.append(value)
+            continue
+        if key in ("标签", "主题"):
+            continue  # 这些列表常由读者自行补充
+        a, b = old_fields[key]
+        if b > a + 1 and not (key == "sources" and all(
+            line.lstrip().startswith("- ") for line in lines[a + 1:b]
+        )):
+            raise ValueError("受管字段包含多行手写内容")
+        comment = re.fullmatch(
+            r"""[^:]+:[ \t]*(?:"(?:\\.|[^"])*"|'(?:''|[^'])*'|[^'"#]*?)([ \t]+#.*)""",
+            lines[a].rstrip("\r\n"),
+        )
+        if comment and end == start + 1:
+            value = value.rstrip("\r\n") + comment.group(1) + "\n"
+        lines[a] = value
+        for i in range(a + 1, b):
+            lines[i] = ""
+    return "".join(lines)
+
+
+def _sections(body: str) -> dict[str, tuple[int, int]]:
+    """只接受独占一行、顺序正确且不重叠的标记对。"""
+    spans = {}
+    pending = None
+    offset = 0
+    fence = ""
+    for line in body.splitlines(keepends=True):
+        token = line.strip()
+        if token.startswith(("~~~", "```")):
+            if not fence:
+                fence = token[:3]
+            elif token.startswith(fence):
+                fence = ""
+        if token in _MARKERS or token in _MARKERS.values():
+            if fence:
+                raise ValueError("代码示例中含有自动更新标记")
+            if token in _MARKERS:
+                key = _CURRENT.get(token, token)
+                if pending or key in spans:
+                    raise ValueError("自动更新标记重复或重叠")
+                pending = (token, offset)
+            elif not pending or token != _MARKERS[pending[0]]:
+                raise ValueError("自动更新标记不匹配")
+            else:
+                start, pos = pending
+                spans[_CURRENT.get(start, start)] = (pos, offset + len(line.rstrip("\r\n")))
+                pending = None
+        offset += len(line)
+    if pending:
+        raise ValueError("自动更新区没有结束标记")
+    return spans
+
+
+def merge_note(existing: str, generated: str) -> tuple[str, bool]:
+    """合并已有笔记，返回合并内容和是否需要备份旧版原件。"""
+    bom = "\ufeff" if existing.startswith("\ufeff") else ""
+    old, body = _frontmatter(existing.removeprefix(bom))
+    fresh, generated_body = _frontmatter(generated)
+    properties = _merge_properties(old, fresh)
+    spans = _sections(body)
+    updates = _sections(generated_body)
+    if not updates or spans.keys() - updates.keys():
+        raise ValueError("无法确认笔记类型")
+    blocks = {k: generated_body[a:b] for k, (a, b) in updates.items()}
+    for key, (start, end) in sorted(spans.items(), key=lambda pair: pair[1], reverse=True):
+        if key == TOPIC_START:
+            block = body[start:end].replace("\r\n", "\n")
+            content = block.partition("\n\n")[2].rpartition("\n\n")[0]
+            if block != topic_block(content):
+                raise ValueError("主题自动更新区内有手写修改")
+        body = body[:start] + blocks[key] + body[end:]
+    missing = [blocks[k] for k in blocks if k not in spans]
+    if missing:
+        manual = re.search(r"^## 我的补充[ \t]*\r?$", body, re.M)
+        pos = manual.start() if manual else len(body)
+        body = body[:pos] + "\n\n" + "\n\n".join(missing) + "\n\n" + body[pos:]
+    header = f"---\n{properties}---\n" if properties else ""
+    return bom + header + body, bool(missing)
+
+
 def merge_managed_markdown(
     existing_content: str | None,
     *,
@@ -188,47 +343,11 @@ def merge_managed_markdown(
     synthesis_markdown: str,
     evidence_markdown: str,
 ) -> str:
-    """
-    安全合并自动化区域，永不覆盖标记区外用户手写内容（尤其是 `## 我的补充`）。
-    兼容 1.0 的 `<!-- weread-evidence:start/end -->` 标记。
-    """
-    syn_block = f"{SYNTHESIS_START}\n\n{synthesis_markdown.strip()}\n\n{SYNTHESIS_END}"
-    ev_block = f"{EVIDENCE_START}\n\n{evidence_markdown.strip()}\n\n{EVIDENCE_END}"
-
-    if not existing_content:
-        return (
-            f"{header_markdown.rstrip()}\n\n"
-            f"{syn_block}\n\n"
-            f"{ev_block}\n\n"
-            "## 我的补充\n\n"
-            "<!-- 此区域归你自由手写，任何自动同步都不会覆盖 -->\n"
-        )
-
-    updated = existing_content
-    syn_pattern = re.compile(
-        f"(?:{re.escape(SYNTHESIS_START)}|{re.escape(LEGACY_SYNTHESIS_START)})"
-        r".*?"
-        f"(?:{re.escape(SYNTHESIS_END)}|{re.escape(LEGACY_SYNTHESIS_END)})",
-        re.DOTALL,
+    generated = (
+        f"{header_markdown.rstrip()}\n\n"
+        f"{SYNTHESIS_START}\n\n{synthesis_markdown.strip()}\n\n{SYNTHESIS_END}\n\n"
+        f"{EVIDENCE_START}\n\n{evidence_markdown.strip()}\n\n{EVIDENCE_END}\n\n"
+        "## 我的补充\n\n"
+        "<!-- 此区域归你自由手写，任何自动同步都不会覆盖 -->\n"
     )
-    if syn_pattern.search(updated):
-        updated = syn_pattern.sub(lambda _: syn_block, updated, count=1)
-    else:
-        updated = f"{syn_block}\n\n{updated}"
-
-    ev_pattern = re.compile(
-        f"(?:{re.escape(EVIDENCE_START)}|{re.escape(LEGACY_EVIDENCE_START)})"
-        r".*?"
-        f"(?:{re.escape(EVIDENCE_END)}|{re.escape(LEGACY_EVIDENCE_END)})",
-        re.DOTALL,
-    )
-    if ev_pattern.search(updated):
-        updated = ev_pattern.sub(lambda _: ev_block, updated, count=1)
-    else:
-        manual_idx = updated.find("## 我的补充")
-        if manual_idx != -1:
-            updated = updated[:manual_idx].rstrip() + f"\n\n{ev_block}\n\n" + updated[manual_idx:]
-        else:
-            updated = updated.rstrip() + f"\n\n{ev_block}\n\n## 我的补充\n\n"
-
-    return updated.rstrip() + "\n"
+    return merge_note(existing_content, generated)[0] if existing_content else generated
