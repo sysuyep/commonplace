@@ -37,6 +37,7 @@ DEFAULT_APP_CONFIG: dict[str, Any] = {
         "skill_version": "1.0.4",
     },
     "exporters": {
+        "obsidian_notes_dir": "",
         "obsidian_vault": "",
         "obsidian_folder": "阅读",
         "notion_token": "",
@@ -122,6 +123,7 @@ def _config_has_user_state(config_file: Path) -> bool:
     exporters = stored.get("exporters") or {}
     if isinstance(exporters, dict):
         for key in (
+            "obsidian_notes_dir",
             "obsidian_vault",
             "notion_token",
             "notion_books_db_id",
@@ -721,3 +723,246 @@ def restore_books(
     count = len(before["entries"]) - len(after["entries"])
     return {"ok": True, "restored_count": count, "ignored_books": after,
             "message": f"已解除 {count} 本书的隐藏设置。" if count else "未找到匹配的隐藏书目。"}
+
+
+# ---------- 统一最终笔记目录解析（供导出器、书斋看板、CLI、MCP 及插件共用） ----------
+
+_TOPIC_SUBDIR_NAMES = ("主题阅读", "主题对读", "对比视角", "跨书专题", "核心专题", "专题")
+
+
+@dataclass(frozen=True)
+class NotesDirResolution:
+    """最终笔记目录的统一解析结果。"""
+
+    notes_dir: Path | None
+    vault_root: Path | None
+    relative_folder: str
+    source: str
+    is_configured: bool
+    warnings: list[str]
+    legacy_dirs: list[dict[str, Any]]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "notes_dir": str(self.notes_dir) if self.notes_dir is not None else "",
+            "vault_root": str(self.vault_root) if self.vault_root is not None else "",
+            "relative_folder": self.relative_folder,
+            "source": self.source,
+            "is_configured": self.is_configured,
+            "warnings": list(self.warnings),
+            "legacy_dirs": list(self.legacy_dirs),
+        }
+
+
+def _clean_folder_name(raw: Any) -> str:
+    text = str(raw or "").strip().strip("/\\")
+    if text in {"", "."}:
+        return ""
+    return text
+
+
+def _has_obsidian_marker(directory: Path) -> bool:
+    try:
+        return (directory / ".obsidian").is_dir()
+    except OSError:
+        return False
+
+
+def _collect_note_files(directory: Path) -> list[str]:
+    if not directory.is_dir():
+        return []
+    found: list[str] = []
+    for fp in sorted(directory.glob("*.md")):
+        if not fp.name.startswith("."):
+            found.append(fp.name)
+    for fp in sorted(directory.glob("*.canvas")):
+        if not fp.name.startswith("."):
+            found.append(fp.name)
+    for sub in _TOPIC_SUBDIR_NAMES:
+        sub_dir = directory / sub
+        if sub_dir.is_dir():
+            for fp in sorted(sub_dir.glob("*.md")):
+                if not fp.name.startswith("."):
+                    found.append(f"{sub}/{fp.name}")
+    return found
+
+
+def _dir_has_notes(directory: Path) -> bool:
+    return bool(_collect_note_files(directory))
+
+
+def inspect_notes_dir_differences(
+    notes_dir: Path | None,
+    *,
+    legacy_folder_name: str = "阅读",
+    previous_dir: Path | None = None,
+) -> list[dict[str, Any]]:
+    """检测旧嵌套目录或原笔记目录中残留的笔记文件，仅返回差异清单，绝不自动移动文件。"""
+    if notes_dir is None:
+        return []
+    target = notes_dir.expanduser().resolve()
+    diffs: list[dict[str, Any]] = []
+    seen_paths: set[Path] = {target}
+
+    folder = _clean_folder_name(legacy_folder_name) or "阅读"
+    nested = (target / folder).resolve()
+    if nested not in seen_paths and nested.is_dir():
+        files = _collect_note_files(nested)
+        if files:
+            seen_paths.add(nested)
+            diffs.append(
+                {
+                    "kind": "legacy_nested_dir",
+                    "path": str(nested),
+                    "note_files": files,
+                    "note_count": len(files),
+                    "message": (
+                        f"检测到旧嵌套目录 {nested} 中仍有 {len(files)} 个笔记文件，"
+                        "系统未自动移动这些文件，请按需手动核对整理。"
+                    ),
+                }
+            )
+
+    if previous_dir is not None:
+        prev = previous_dir.expanduser().resolve()
+        if prev not in seen_paths and prev.is_dir():
+            files = _collect_note_files(prev)
+            if files:
+                seen_paths.add(prev)
+                diffs.append(
+                    {
+                        "kind": "previous_notes_dir",
+                        "path": str(prev),
+                        "note_files": files,
+                        "note_count": len(files),
+                        "message": (
+                            f"原笔记目录 {prev} 中保留有 {len(files)} 个笔记文件，"
+                            "更改目录不会自动移动已有文件。"
+                        ),
+                    }
+                )
+    return diffs
+
+
+def _disambiguate_vault_dir(
+    base_dir: Path,
+    folder: str,
+    *,
+    treat_as_override: bool = False,
+) -> tuple[Path, Path, str, str]:
+    if not folder:
+        if _has_obsidian_marker(base_dir.parent):
+            return base_dir, base_dir.parent, base_dir.name, ("override" if treat_as_override else "direct_vault_dir")
+        return base_dir, base_dir, "", ("override" if treat_as_override else "direct_vault_dir")
+
+    # 路径末尾已与子目录同名（如 .../书库/阅读 + folder="阅读"），严禁拼接双层嵌套
+    if base_dir.name == folder:
+        return base_dir, base_dir.parent, folder, "direct_vault_dir"
+
+    # 明确的 Obsidian Vault 根目录（含 .obsidian 文件夹），按旧版根目录 + 子目录解析
+    if _has_obsidian_marker(base_dir):
+        return base_dir / folder, base_dir, folder, "legacy_vault_subfolder"
+
+    # 目标目录本身已直接存放笔记文件，按最终笔记目录直接读写
+    if _dir_has_notes(base_dir):
+        if _has_obsidian_marker(base_dir.parent):
+            return base_dir, base_dir.parent, base_dir.name, "direct_vault_dir"
+        return base_dir, base_dir, "", "direct_vault_dir"
+
+    # 兼容旧版未含 .obsidian 的根目录 + 子目录写法（如 tests 中 target_root=tmp_path/vault, folder="阅读"）
+    return base_dir / folder, base_dir, folder, "legacy_vault_subfolder"
+
+
+def resolve_notes_dir(
+    config: dict[str, Any] | None = None,
+    *,
+    vault_override: str | Path | None = None,
+    folder_override: str | None = None,
+    fallback_dir: Path | None = None,
+    previous_dir: Path | None = None,
+) -> NotesDirResolution:
+    """
+    统一解析最终笔记目录：
+    1. 若显式传入 vault_override，优先解析该路径（结合 folder_override 与消歧规则，绝不产生双层同名嵌套）；
+    2. 若配置存在 obsidian_notes_dir（书斋选定的最终笔记目录），直接使用该目录，绝不再拼接 obsidian_folder；
+    3. 兼容旧配置中的 obsidian_vault + obsidian_folder（自动识别末尾同名目录、含笔记目录与含 .obsidian 的 Vault 根目录）；
+    4. 未配置时可选回退至 fallback_dir；
+    5. 同步检测旧嵌套目录或原目录中的残留文件并输出差异清单（不自动移动任何文件）。
+    """
+    if isinstance(config, dict) and isinstance(config.get("exporters"), dict):
+        exp_cfg: dict[str, Any] = config["exporters"]
+    elif isinstance(config, dict):
+        exp_cfg = config
+    else:
+        exp_cfg = {}
+
+    cfg_notes_dir = str(exp_cfg.get("obsidian_notes_dir") or "").strip()
+    cfg_vault = str(exp_cfg.get("obsidian_vault") or "").strip()
+    has_cfg_folder = "obsidian_folder" in exp_cfg
+    cfg_folder = _clean_folder_name(exp_cfg.get("obsidian_folder")) if has_cfg_folder else "阅读"
+    legacy_folder_hint = _clean_folder_name(folder_override) or cfg_folder or "阅读"
+
+    notes_dir: Path | None = None
+    vault_root: Path | None = None
+    relative_folder = ""
+    source = "unconfigured"
+    is_configured = False
+
+    override_raw = str(vault_override).strip() if vault_override is not None else ""
+    if override_raw:
+        base = Path(override_raw).expanduser().resolve()
+        eff_folder = _clean_folder_name(folder_override) if folder_override is not None else cfg_folder
+        notes_dir, vault_root, relative_folder, source = _disambiguate_vault_dir(
+            base,
+            eff_folder,
+            treat_as_override=True,
+        )
+        is_configured = True
+    elif cfg_notes_dir:
+        notes_dir = Path(cfg_notes_dir).expanduser().resolve()
+        if _has_obsidian_marker(notes_dir.parent):
+            vault_root = notes_dir.parent
+            relative_folder = notes_dir.name
+        else:
+            vault_root = notes_dir
+            relative_folder = ""
+        source = "explicit_notes_dir"
+        is_configured = True
+    elif cfg_vault:
+        base = Path(cfg_vault).expanduser().resolve()
+        eff_folder = _clean_folder_name(folder_override) if folder_override is not None else cfg_folder
+        notes_dir, vault_root, relative_folder, source = _disambiguate_vault_dir(
+            base,
+            eff_folder,
+            treat_as_override=False,
+        )
+        is_configured = True
+    elif fallback_dir is not None:
+        fb = Path(fallback_dir).expanduser().resolve()
+        eff_folder = _clean_folder_name(folder_override) if folder_override is not None else (cfg_folder or "阅读")
+        if not eff_folder or fb.name == eff_folder:
+            notes_dir = fb
+            vault_root = fb
+            relative_folder = ""
+        else:
+            notes_dir = fb / eff_folder
+            vault_root = fb
+            relative_folder = eff_folder
+        source = "fallback"
+        is_configured = False
+
+    legacy_dirs = inspect_notes_dir_differences(
+        notes_dir,
+        legacy_folder_name=legacy_folder_hint,
+        previous_dir=previous_dir,
+    )
+    warnings = [item["message"] for item in legacy_dirs]
+    return NotesDirResolution(
+        notes_dir=notes_dir,
+        vault_root=vault_root,
+        relative_folder=relative_folder,
+        source=source,
+        is_configured=is_configured,
+        warnings=warnings,
+        legacy_dirs=legacy_dirs,
+    )

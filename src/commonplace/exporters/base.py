@@ -260,7 +260,7 @@ def _merge_properties(old: str, new: str) -> str:
         if key in ("标签", "主题"):
             continue  # 这些列表常由读者自行补充
         a, b = old_fields[key]
-        if b > a + 1 and not (key == "sources" and all(
+        if b > a + 1 and not (key in ("books", "sources") and all(
             line.lstrip().startswith("- ") for line in lines[a + 1:b]
         )):
             raise ValueError("受管字段包含多行手写内容")

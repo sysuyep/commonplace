@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 import uuid
 from datetime import datetime, timezone
 from typing import Any
@@ -11,6 +12,54 @@ from typing import Any
 from ..config import add_ignored_book, get_ignored_books, is_book_ignored, paths_for_home
 from .db import Database
 from .search import cjk_tokenize
+
+_AUTHOR_NATIONALITY_RE = re.compile(r"[\[【\(（][^\]】\)）]{1,10}[\]】\)）]\s*")
+_AUTHOR_ROLE_SUFFIX_RE = re.compile(r"(?:等)?\s*(?:著|编著|编|译|主编|整理|合著|口述)$")
+_GENERIC_CHAPTER_UID_RE = re.compile(
+    r"^(?:auto|ch|wrtxt_ch|dedao_ch|khtml_ch|ab_ch|uni_ch)_\d+$",
+    re.IGNORECASE,
+)
+
+
+def normalize_author(raw: Any) -> str:
+    """将作者名归一化用于同名异书判别（去国籍括号、常见角色后缀与多余空白）。"""
+    text = unicodedata.normalize("NFKC", str(raw or "")).strip()
+    if not text or text in {"佚名", "未知", "Unknown", "unknown"}:
+        return ""
+    text = re.sub(r"^(?:作者|著)[:：\s]+", "", text).strip()
+    text = _AUTHOR_NATIONALITY_RE.sub("", text).strip()
+    text = _AUTHOR_ROLE_SUFFIX_RE.sub("", text).strip()
+    text = re.sub(r"[·•・]+", "·", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text.casefold()
+
+
+def _normalize_key_text(raw: Any) -> str:
+    text = unicodedata.normalize("NFKC", str(raw or "")).strip()
+    return re.sub(r"\s+", " ", text).casefold()
+
+
+def _isbn_conflicts(
+    existing: dict[str, Any],
+    *,
+    isbn13: str = "",
+    isbn10: str = "",
+) -> bool:
+    ex13 = str(existing.get("isbn13") or "").strip()
+    ex10 = str(existing.get("isbn10") or "").strip()
+    in13 = str(isbn13 or "").strip()
+    in10 = str(isbn10 or "").strip()
+    if in13 and ex13 and in13 != ex13:
+        return True
+    if in10 and ex10 and in10 != ex10:
+        return True
+    return False
+
+
+def _author_conflicts(existing: dict[str, Any], author: str) -> bool:
+    ex_norm = normalize_author(existing.get("author"))
+    in_norm = normalize_author(author)
+    return bool(ex_norm and in_norm and ex_norm != in_norm)
 
 
 def utc_now_iso() -> str:
@@ -196,9 +245,20 @@ class LibraryRepository:
         source_platform: str,
         external_book_id: str,
         isbn13: str = "",
+        isbn10: str = "",
         title_clean: str = "",
         author: str = "",
     ) -> dict[str, Any] | None:
+        """
+        按严格身份优先级匹配已有书目：
+        1) 同平台外部编号（ISBN 不冲突）；
+        2) 相同 ISBN-13 / ISBN-10；
+        3) 清理后书名一致且作者兼容（同作者，或一方作者为空且无歧义），同时 ISBN 不冲突。
+        当 ISBN 冲突或双方均有非空作者且归一化后不同时，绝不回退到仅按书名合并。
+        """
+        in_isbn13 = str(isbn13 or "").strip()
+        in_isbn10 = str(isbn10 or "").strip()
+        in_author_norm = normalize_author(author)
         with self.db.transaction() as conn:
             if external_book_id:
                 row = conn.execute(
@@ -206,26 +266,92 @@ class LibraryRepository:
                     (source_platform, external_book_id),
                 ).fetchone()
                 if row:
+                    cand = dict(row)
+                    if not _isbn_conflicts(cand, isbn13=in_isbn13, isbn10=in_isbn10) and not _author_conflicts(cand, author):
+                        return cand
+            if in_isbn13:
+                row = conn.execute("SELECT * FROM books WHERE isbn13 = ? LIMIT 1", (in_isbn13,)).fetchone()
+                if row:
                     return dict(row)
-            if isbn13:
-                row = conn.execute("SELECT * FROM books WHERE isbn13 = ? LIMIT 1", (isbn13,)).fetchone()
+            if in_isbn10:
+                row = conn.execute("SELECT * FROM books WHERE isbn10 = ? LIMIT 1", (in_isbn10,)).fetchone()
                 if row:
                     return dict(row)
             if title_clean:
-                if author:
-                    row = conn.execute(
-                        "SELECT * FROM books WHERE title_clean = ? AND (author = ? OR author = '') LIMIT 1",
-                        (title_clean, author),
-                    ).fetchone()
-                    if row:
-                        return dict(row)
-                row = conn.execute(
-                    "SELECT * FROM books WHERE title_clean = ? LIMIT 1",
+                rows = conn.execute(
+                    "SELECT * FROM books WHERE title_clean = ? ORDER BY updated_at DESC",
                     (title_clean,),
-                ).fetchone()
-                if row:
-                    return dict(row)
+                ).fetchall()
+                candidates = [dict(r) for r in rows]
+                if not candidates:
+                    return None
+                if in_author_norm:
+                    # 优先精确匹配归一化作者一致的书目
+                    for cand in candidates:
+                        if _isbn_conflicts(cand, isbn13=in_isbn13, isbn10=in_isbn10):
+                            continue
+                        ex_norm = normalize_author(cand.get("author"))
+                        if ex_norm and ex_norm == in_author_norm:
+                            return cand
+                    # 其次允许匹配作者为空的既有记录（同书补全作者），仍要求 ISBN 不冲突
+                    for cand in candidates:
+                        if _isbn_conflicts(cand, isbn13=in_isbn13, isbn10=in_isbn10):
+                            continue
+                        if not normalize_author(cand.get("author")):
+                            return cand
+                    return None
+                # 来稿作者为空：过滤掉 ISBN 冲突项后，仅在无多作者歧义时合并
+                non_conflicting = [
+                    cand for cand in candidates if not _isbn_conflicts(cand, isbn13=in_isbn13, isbn10=in_isbn10)
+                ]
+                if not non_conflicting:
+                    return None
+                distinct_authors = {normalize_author(c.get("author")) for c in non_conflicting if normalize_author(c.get("author"))}
+                if len(distinct_authors) > 1:
+                    return None
+                return non_conflicting[0]
         return None
+
+    def detect_book_identity_conflicts(
+        self,
+        *,
+        title_clean: str,
+        author: str = "",
+        isbn13: str = "",
+        isbn10: str = "",
+    ) -> tuple[str, list[dict[str, Any]]]:
+        """当未匹配到既有书目时，检测是否存在同名异书（ISBN 冲突、作者不同或同名多作者歧义）。"""
+        if not title_clean:
+            return "", []
+        with self.db.transaction() as conn:
+            rows = conn.execute(
+                "SELECT * FROM books WHERE title_clean = ? ORDER BY updated_at DESC",
+                (title_clean,),
+            ).fetchall()
+        candidates = [dict(r) for r in rows]
+        if not candidates:
+            return "", []
+        isbn_hits = [c for c in candidates if _isbn_conflicts(c, isbn13=isbn13, isbn10=isbn10)]
+        if isbn_hits:
+            return "isbn_conflict", isbn_hits
+        author_hits = [c for c in candidates if _author_conflicts(c, author)]
+        if author_hits:
+            return "author_conflict", author_hits
+        if not normalize_author(author) and len(candidates) >= 2:
+            distinct_authors = {normalize_author(c.get("author")) for c in candidates if normalize_author(c.get("author"))}
+            if len(distinct_authors) > 1:
+                return "ambiguous_title", candidates
+        return "", []
+
+    def has_external_book_id(self, source_platform: str, external_book_id: str) -> bool:
+        if not external_book_id:
+            return False
+        with self.db.transaction() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM books WHERE source_platform = ? AND external_book_id = ? LIMIT 1",
+                (source_platform, external_book_id),
+            ).fetchone()
+        return row is not None
 
     def upsert_book(self, data: dict[str, Any]) -> tuple[str, bool]:
         now = utc_now_iso()
@@ -392,6 +518,98 @@ class LibraryRepository:
 
     # ---------- Chapters & Evidence ----------
 
+    def merge_chapters(self, book_id: str, chapters: list[dict[str, Any]]) -> dict[str, str]:
+        """非破坏性合并章节目录：保留原书未在本次出现的章节，原地更新匹配章节，追加新章节。"""
+        mapping: dict[str, str] = {}
+        with self.db.transaction() as conn:
+            existing_rows = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM chapters WHERE book_id = ? ORDER BY chapter_idx ASC, id ASC",
+                    (book_id,),
+                ).fetchall()
+            ]
+            by_title: dict[str, dict[str, Any]] = {}
+            by_uid: dict[str, dict[str, Any]] = {}
+            max_idx = 0
+            for row in existing_rows:
+                ch_id = str(row["id"])
+                uid = str(row.get("chapter_uid") or "").strip()
+                title = str(row.get("title") or "").strip()
+                max_idx = max(max_idx, int(row.get("chapter_idx") or 0))
+                if uid:
+                    mapping[uid] = ch_id
+                    by_uid[uid] = row
+                if title:
+                    mapping[title] = ch_id
+                    by_title[_normalize_key_text(title)] = row
+
+            had_existing = bool(existing_rows)
+            for idx, item in enumerate(chapters, start=1):
+                in_uid = str(item.get("chapter_uid") or f"ch_{idx}").strip()
+                in_title = str(item.get("title") or "").strip()
+                in_title_key = _normalize_key_text(in_title)
+                in_level = int(item.get("level", 1))
+                in_words = int(item.get("word_count", 0))
+                in_idx = int(item.get("chapter_idx", idx))
+
+                matched: dict[str, Any] | None = None
+                if in_title_key and in_title_key in by_title:
+                    matched = by_title[in_title_key]
+                elif in_uid and in_uid in by_uid:
+                    cand = by_uid[in_uid]
+                    cand_title_key = _normalize_key_text(cand.get("title"))
+                    is_generic = bool(_GENERIC_CHAPTER_UID_RE.match(in_uid))
+                    if not is_generic or not cand_title_key or not in_title_key or cand_title_key == in_title_key:
+                        matched = cand
+
+                if matched is not None:
+                    ch_id = str(matched["id"])
+                    merged_title = str(matched.get("title") or "").strip() or in_title
+                    merged_words = max(int(matched.get("word_count") or 0), in_words)
+                    merged_level = int(matched.get("level") or in_level or 1)
+                    conn.execute(
+                        """
+                        UPDATE chapters SET
+                            title = ?, level = ?, word_count = ?
+                        WHERE id = ? AND book_id = ?
+                        """,
+                        (merged_title, merged_level, merged_words, ch_id, book_id),
+                    )
+                    matched["title"] = merged_title
+                    matched["word_count"] = merged_words
+                    matched["level"] = merged_level
+                else:
+                    ch_id = new_id("ch")
+                    assigned_idx = (max_idx + 1) if had_existing else in_idx
+                    max_idx = max(max_idx, assigned_idx)
+                    conn.execute(
+                        """
+                        INSERT INTO chapters (id, book_id, chapter_uid, chapter_idx, title, level, word_count)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (ch_id, book_id, in_uid, assigned_idx, in_title, in_level, in_words),
+                    )
+                    created = {
+                        "id": ch_id,
+                        "book_id": book_id,
+                        "chapter_uid": in_uid,
+                        "chapter_idx": assigned_idx,
+                        "title": in_title,
+                        "level": in_level,
+                        "word_count": in_words,
+                    }
+                    if in_uid:
+                        by_uid[in_uid] = created
+                    if in_title_key:
+                        by_title[in_title_key] = created
+
+                if in_uid:
+                    mapping[in_uid] = ch_id
+                if in_title:
+                    mapping[in_title] = ch_id
+        return mapping
+
     def replace_chapters(self, book_id: str, chapters: list[dict[str, Any]]) -> dict[str, str]:
         mapping: dict[str, str] = {}
         with self.db.transaction() as conn:
@@ -451,6 +669,7 @@ class LibraryRepository:
         *,
         mark_missing_deleted: bool = False,
         kind_filter: str | None = None,
+        source_platform: str | None = None,
     ) -> dict[str, Any]:
         now = utc_now_iso()
         added_ids: list[str] = []
@@ -460,7 +679,7 @@ class LibraryRepository:
 
         with self.db.transaction() as conn:
             existing_rows = conn.execute(
-                "SELECT id, source_uid, fingerprint, chapter_title, kind, is_deleted FROM evidence_items WHERE book_id = ?",
+                "SELECT id, source_uid, fingerprint, chapter_title, kind, is_deleted, extra_json FROM evidence_items WHERE book_id = ?",
                 (book_id,),
             ).fetchall()
             existing_by_uid = {row["source_uid"]: dict(row) for row in existing_rows}
@@ -547,6 +766,11 @@ class LibraryRepository:
                         continue
                     if kind_filter == "crowd" and prev["kind"] != "crowd_highlight":
                         continue
+                    if source_platform:
+                        prev_extra = _json_loads(prev.get("extra_json"), {})
+                        prev_plat = str(prev_extra.get("source_platform") or "").strip()
+                        if prev_plat and prev_plat != source_platform:
+                            continue
                     conn.execute("UPDATE evidence_items SET is_deleted = 1 WHERE id = ?", (prev["id"],))
                     conn.execute("DELETE FROM evidence_fts WHERE evidence_id = ?", (prev["id"],))
                     deleted_ids.append(prev["id"])
@@ -651,65 +875,250 @@ class LibraryRepository:
             )
         return self.get_book(book_id)
 
+    @staticmethod
+    def _detach_thread_from_cross_links(conn: Any, thread_id: str) -> None:
+        """在删除指定思考主线前安全解除关联引用，若去引用后与既有书级/单侧关联重复则保留高优先级记录。"""
+        status_rank = {"promoted": 4, "confirmed": 3, "candidate": 2, "dismissed": 1}
+        rows = conn.execute(
+            """
+            SELECT id, source_book_id, source_thread_id, target_book_id, target_thread_id, status, score
+            FROM cross_links
+            WHERE source_thread_id = ? OR target_thread_id = ?
+            """,
+            (thread_id, thread_id),
+        ).fetchall()
+        for row in rows:
+            s_book = str(row["source_book_id"])
+            t_book = str(row["target_book_id"])
+            new_s = None if row["source_thread_id"] == thread_id else row["source_thread_id"]
+            new_t = None if row["target_thread_id"] == thread_id else row["target_thread_id"]
+            conflict = conn.execute(
+                """
+                SELECT id, status, score FROM cross_links
+                WHERE id != ? AND (
+                    (source_book_id = ? AND target_book_id = ?
+                     AND COALESCE(source_thread_id, '') = COALESCE(?, '')
+                     AND COALESCE(target_thread_id, '') = COALESCE(?, ''))
+                    OR
+                    (source_book_id = ? AND target_book_id = ?
+                     AND COALESCE(source_thread_id, '') = COALESCE(?, '')
+                     AND COALESCE(target_thread_id, '') = COALESCE(?, ''))
+                )
+                LIMIT 1
+                """,
+                (row["id"], s_book, t_book, new_s, new_t, t_book, s_book, new_t, new_s),
+            ).fetchone()
+            if conflict:
+                cur_rank = (status_rank.get(str(row["status"]), 0), float(row["score"] or 0.0))
+                conf_rank = (status_rank.get(str(conflict["status"]), 0), float(conflict["score"] or 0.0))
+                if cur_rank > conf_rank:
+                    conn.execute("DELETE FROM cross_links WHERE id = ?", (conflict["id"],))
+                    conn.execute(
+                        "UPDATE cross_links SET source_thread_id = ?, target_thread_id = ? WHERE id = ?",
+                        (new_s, new_t, row["id"]),
+                    )
+                else:
+                    conn.execute("DELETE FROM cross_links WHERE id = ?", (row["id"],))
+            else:
+                conn.execute(
+                    "UPDATE cross_links SET source_thread_id = ?, target_thread_id = ? WHERE id = ?",
+                    (new_s, new_t, row["id"]),
+                )
+
+    def delete_threads_by_ids(self, book_id: str, thread_ids: list[str]) -> list[str]:
+        """按主线编号精确删除指定思考主线，其余主线及关联保持原样。"""
+        clean_ids = [str(tid).strip() for tid in thread_ids if str(tid).strip()]
+        if not clean_ids:
+            return []
+        deleted: list[str] = []
+        with self.db.transaction() as conn:
+            for tid in clean_ids:
+                row = conn.execute(
+                    "SELECT id FROM synthesis_threads WHERE id = ? AND book_id = ?",
+                    (tid, book_id),
+                ).fetchone()
+                if not row:
+                    continue
+                self._detach_thread_from_cross_links(conn, tid)
+                conn.execute("DELETE FROM threads_fts WHERE thread_id = ?", (tid,))
+                conn.execute("DELETE FROM synthesis_threads WHERE id = ? AND book_id = ?", (tid, book_id))
+                deleted.append(tid)
+        return deleted
+
     def replace_threads(
         self,
         book_id: str,
-        threads: list[dict[str, Any]],
+        threads: list[dict[str, Any]] | None = None,
         *,
         overview_markdown: str | None = None,
         conclusion_markdown: str | None = None,
         research_markdown: str | None = None,
         themes: list[str] | None = None,
+        clear_threads: bool = False,
     ) -> list[dict[str, Any]]:
+        """
+        原地同步单书思考主线（UPDATE 已有主线、INSERT 新增主线、仅 DELETE 明确移除的主线）：
+        - threads is None：保留现有全部主线与跨书关联，仅更新传入的书籍摘要/研究/主题字段。
+        - threads == [] 且 clear_threads=False：禁止静默清空，保留现有全部主线与关联。
+        - threads 非空或 clear_threads=True：按显式 id -> 归一化标题 -> 证据集合重叠度匹配原主线并原地更新。
+        """
         now = utc_now_iso()
         saved: list[dict[str, Any]] = []
         with self.db.transaction() as conn:
-            conn.execute("DELETE FROM threads_fts WHERE book_id = ?", (book_id,))
-            conn.execute("DELETE FROM synthesis_threads WHERE book_id = ?", (book_id,))
-            for idx, item in enumerate(threads, start=1):
-                tid = item.get("id") or new_id("th")
-                ev_ids = list(item.get("evidence_ids") or [])
-                ext_refs = list(item.get("external_refs") or [])
-                title = str(item.get("title", f"思考主线 {idx}"))
-                prose = str(item.get("prose_markdown", ""))
-                tension = str(item.get("open_tension", ""))
-                conn.execute(
-                    """
-                    INSERT INTO synthesis_threads (
-                        id, book_id, order_no, title, evidence_ids_json,
-                        prose_markdown, external_refs_json, open_tension, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        tid,
-                        book_id,
-                        int(item.get("order_no", idx)),
-                        title,
-                        json.dumps(ev_ids, ensure_ascii=False),
-                        prose,
-                        json.dumps(ext_refs, ensure_ascii=False),
-                        tension,
-                        now,
-                    ),
-                )
-                tokens = cjk_tokenize(f"{title} {prose} {tension}")
-                conn.execute(
-                    "INSERT INTO threads_fts (thread_id, book_id, tokens) VALUES (?, ?, ?)",
-                    (tid, book_id, tokens),
-                )
-                saved.append(
-                    {
-                        "id": tid,
-                        "book_id": book_id,
-                        "order_no": int(item.get("order_no", idx)),
-                        "title": title,
-                        "evidence_ids": ev_ids,
-                        "prose_markdown": prose,
-                        "external_refs": ext_refs,
-                        "open_tension": tension,
-                        "updated_at": now,
-                    }
-                )
+            existing_rows = [
+                self._hydrate_thread(dict(r))
+                for r in conn.execute(
+                    "SELECT * FROM synthesis_threads WHERE book_id = ? ORDER BY order_no ASC, id ASC",
+                    (book_id,),
+                ).fetchall()
+            ]
+            skip_thread_mutation = threads is None or (len(threads) == 0 and not clear_threads)
+
+            if skip_thread_mutation:
+                saved = existing_rows
+            else:
+                incoming = list(threads or [])
+                existing_by_id = {row["id"]: row for row in existing_rows}
+                claimed_ids: set[str] = set()
+                matched_ids: list[str | None] = [None] * len(incoming)
+
+                # 第一轮：按显式 id 精确匹配
+                for idx, item in enumerate(incoming):
+                    req_id = str(item.get("id") or "").strip()
+                    if req_id and req_id in existing_by_id and req_id not in claimed_ids:
+                        matched_ids[idx] = req_id
+                        claimed_ids.add(req_id)
+
+                # 第二轮：按归一化标题匹配（同名多条时优先 order_no 接近者）
+                for idx, item in enumerate(incoming):
+                    if matched_ids[idx] is not None:
+                        continue
+                    in_title_key = _normalize_key_text(item.get("title"))
+                    if not in_title_key:
+                        continue
+                    in_order = int(item.get("order_no", idx + 1))
+                    cands = [
+                        row for row in existing_rows
+                        if row["id"] not in claimed_ids and _normalize_key_text(row.get("title")) == in_title_key
+                    ]
+                    if cands:
+                        cands.sort(key=lambda r: abs(int(r.get("order_no") or 0) - in_order))
+                        matched_ids[idx] = cands[0]["id"]
+                        claimed_ids.add(cands[0]["id"])
+
+                # 第三轮：按引用证据集合重叠度（Jaccard >= 0.5）匹配改名但依据相同的原主线
+                for idx, item in enumerate(incoming):
+                    if matched_ids[idx] is not None:
+                        continue
+                    in_ev = {str(eid) for eid in (item.get("evidence_ids") or []) if eid}
+                    if not in_ev:
+                        continue
+                    best_id: str | None = None
+                    best_score = 0.0
+                    for row in existing_rows:
+                        if row["id"] in claimed_ids:
+                            continue
+                        ex_ev = {str(eid) for eid in (row.get("evidence_ids") or []) if eid}
+                        if not ex_ev:
+                            continue
+                        union_size = len(in_ev | ex_ev)
+                        jaccard = len(in_ev & ex_ev) / union_size if union_size else 0.0
+                        if jaccard >= 0.5 and jaccard > best_score:
+                            best_score = jaccard
+                            best_id = row["id"]
+                    if best_id is not None:
+                        matched_ids[idx] = best_id
+                        claimed_ids.add(best_id)
+
+                # 原地 UPDATE 保留主线，INSERT 新增主线
+                for idx, item in enumerate(incoming, start=1):
+                    existing_tid = matched_ids[idx - 1]
+                    order_no = int(item.get("order_no", idx))
+                    ev_ids = list(item.get("evidence_ids") or [])
+                    ext_refs = list(item.get("external_refs") or [])
+                    title = str(item.get("title", f"思考主线 {idx}"))
+                    prose = str(item.get("prose_markdown", ""))
+                    tension = str(item.get("open_tension", ""))
+                    tokens = cjk_tokenize(f"{title} {prose} {tension}")
+
+                    if existing_tid is not None:
+                        tid = existing_tid
+                        conn.execute(
+                            """
+                            UPDATE synthesis_threads SET
+                                order_no = ?, title = ?, evidence_ids_json = ?,
+                                prose_markdown = ?, external_refs_json = ?,
+                                open_tension = ?, updated_at = ?
+                            WHERE id = ? AND book_id = ?
+                            """,
+                            (
+                                order_no,
+                                title,
+                                json.dumps(ev_ids, ensure_ascii=False),
+                                prose,
+                                json.dumps(ext_refs, ensure_ascii=False),
+                                tension,
+                                now,
+                                tid,
+                                book_id,
+                            ),
+                        )
+                        conn.execute("DELETE FROM threads_fts WHERE thread_id = ?", (tid,))
+                        conn.execute(
+                            "INSERT INTO threads_fts (thread_id, book_id, tokens) VALUES (?, ?, ?)",
+                            (tid, book_id, tokens),
+                        )
+                    else:
+                        req_id = str(item.get("id") or "").strip()
+                        tid = req_id if req_id and req_id not in existing_by_id else new_id("th")
+                        conn.execute(
+                            """
+                            INSERT INTO synthesis_threads (
+                                id, book_id, order_no, title, evidence_ids_json,
+                                prose_markdown, external_refs_json, open_tension, updated_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                tid,
+                                book_id,
+                                order_no,
+                                title,
+                                json.dumps(ev_ids, ensure_ascii=False),
+                                prose,
+                                json.dumps(ext_refs, ensure_ascii=False),
+                                tension,
+                                now,
+                            ),
+                        )
+                        conn.execute(
+                            "INSERT INTO threads_fts (thread_id, book_id, tokens) VALUES (?, ?, ?)",
+                            (tid, book_id, tokens),
+                        )
+
+                    saved.append(
+                        {
+                            "id": tid,
+                            "book_id": book_id,
+                            "order_no": order_no,
+                            "title": title,
+                            "evidence_ids": ev_ids,
+                            "prose_markdown": prose,
+                            "external_refs": ext_refs,
+                            "open_tension": tension,
+                            "updated_at": now,
+                        }
+                    )
+
+                # 仅删除明确不在新列表中的原主线
+                for row in existing_rows:
+                    if row["id"] not in claimed_ids:
+                        self._detach_thread_from_cross_links(conn, row["id"])
+                        conn.execute("DELETE FROM threads_fts WHERE thread_id = ?", (row["id"],))
+                        conn.execute(
+                            "DELETE FROM synthesis_threads WHERE id = ? AND book_id = ?",
+                            (row["id"], book_id),
+                        )
+
             updated_meta_json: str | None = None
             if research_markdown is not None or themes is not None:
                 row = conn.execute("SELECT metadata_json FROM books WHERE id = ?", (book_id,)).fetchone()

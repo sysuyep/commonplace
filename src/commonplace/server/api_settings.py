@@ -8,7 +8,13 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from .. import __version__
-from ..config import clear_ignored_books, sanitize_config_for_ui, save_app_config, save_providers_config
+from ..config import (
+    clear_ignored_books,
+    resolve_notes_dir,
+    sanitize_config_for_ui,
+    save_app_config,
+    save_providers_config,
+)
 from ..demo import seed_demo_library
 from ..ingestors import find_macos_apple_books_dbs
 from ..llm import LLMClient
@@ -70,8 +76,11 @@ def api_health(rt: AppRuntime = Depends(get_runtime)) -> dict[str, Any]:
 
 @router.get("/settings")
 def api_get_settings(rt: AppRuntime = Depends(get_runtime)) -> dict[str, Any]:
+    cfg = rt.config()
+    notes_res = resolve_notes_dir(cfg)
     return {
-        "settings": sanitize_config_for_ui(rt.config()),
+        "settings": sanitize_config_for_ui(cfg),
+        "notes_dir_info": notes_res.to_dict(),
         "home_dir": str(rt.paths.home),
         "demo_mode": rt.demo_mode,
     }
@@ -79,10 +88,27 @@ def api_get_settings(rt: AppRuntime = Depends(get_runtime)) -> dict[str, Any]:
 
 @router.put("/settings")
 def api_update_settings(req: SettingsUpdateRequest, rt: AppRuntime = Depends(get_runtime)) -> dict[str, Any]:
+    prev_res = resolve_notes_dir(rt.config())
     raw_patch = {k: v for k, v in req.model_dump(exclude_none=True).items()}
     cleaned = _strip_masked_secrets(raw_patch)
+    exp_patch = cleaned.get("exporters")
+    if isinstance(exp_patch, dict):
+        # 若显式修改了 obsidian_vault 而未同时提供 obsidian_notes_dir，清空旧 obsidian_notes_dir 避免遮蔽
+        if "obsidian_vault" in exp_patch and "obsidian_notes_dir" not in exp_patch:
+            exp_patch["obsidian_notes_dir"] = ""
+        elif "obsidian_notes_dir" in exp_patch:
+            val = str(exp_patch.get("obsidian_notes_dir") or "").strip()
+            exp_patch["obsidian_notes_dir"] = val
+            exp_patch.setdefault("obsidian_vault", val)
+            if val:
+                exp_patch.setdefault("obsidian_folder", "")
     updated = save_app_config(rt.paths, cleaned)
-    return {"ok": True, "settings": sanitize_config_for_ui(updated)}
+    notes_res = resolve_notes_dir(updated, previous_dir=prev_res.notes_dir)
+    return {
+        "ok": True,
+        "settings": sanitize_config_for_ui(updated),
+        "notes_dir_info": notes_res.to_dict(),
+    }
 
 
 @router.post("/settings/test-llm")

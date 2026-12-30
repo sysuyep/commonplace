@@ -247,6 +247,60 @@ class Database:
     def initialize(self) -> None:
         with self.transaction() as conn:
             conn.executescript(SCHEMA_SQL)
+            self._ensure_cross_links_uniqueness(conn)
+
+    @staticmethod
+    def _ensure_cross_links_uniqueness(conn: sqlite3.Connection) -> None:
+        """去重规范化后的重复跨书关联，并建立无向唯一索引避免重复插入。"""
+        rows = conn.execute(
+            """
+            SELECT id, source_book_id, source_thread_id, target_book_id, target_thread_id,
+                   status, score, updated_at
+            FROM cross_links
+            ORDER BY
+                CASE status
+                    WHEN 'promoted' THEN 4
+                    WHEN 'confirmed' THEN 3
+                    WHEN 'candidate' THEN 2
+                    ELSE 1
+                END DESC,
+                score DESC,
+                updated_at DESC,
+                id ASC
+            """
+        ).fetchall()
+        seen: set[tuple[str, str, str, str]] = set()
+        duplicate_ids: list[str] = []
+        for row in rows:
+            left = (str(row["source_book_id"]), str(row["source_thread_id"] or ""))
+            right = (str(row["target_book_id"]), str(row["target_thread_id"] or ""))
+            pair = (left[0], left[1], right[0], right[1]) if left <= right else (right[0], right[1], left[0], left[1])
+            if pair in seen:
+                duplicate_ids.append(str(row["id"]))
+            else:
+                seen.add(pair)
+        if duplicate_ids:
+            placeholders = ",".join("?" for _ in duplicate_ids)
+            conn.execute(f"DELETE FROM cross_links WHERE id IN ({placeholders})", duplicate_ids)
+        conn.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_cross_links_unique_pair
+            ON cross_links (
+                CASE WHEN source_book_id < target_book_id
+                     OR (source_book_id = target_book_id AND COALESCE(source_thread_id, '') <= COALESCE(target_thread_id, ''))
+                THEN source_book_id ELSE target_book_id END,
+                CASE WHEN source_book_id < target_book_id
+                     OR (source_book_id = target_book_id AND COALESCE(source_thread_id, '') <= COALESCE(target_thread_id, ''))
+                THEN COALESCE(source_thread_id, '') ELSE COALESCE(target_thread_id, '') END,
+                CASE WHEN source_book_id < target_book_id
+                     OR (source_book_id = target_book_id AND COALESCE(source_thread_id, '') <= COALESCE(target_thread_id, ''))
+                THEN target_book_id ELSE source_book_id END,
+                CASE WHEN source_book_id < target_book_id
+                     OR (source_book_id = target_book_id AND COALESCE(source_thread_id, '') <= COALESCE(target_thread_id, ''))
+                THEN COALESCE(target_thread_id, '') ELSE COALESCE(source_thread_id, '') END
+            )
+            """
+        )
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:

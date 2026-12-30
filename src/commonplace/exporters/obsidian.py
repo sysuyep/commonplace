@@ -8,6 +8,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from ..config import resolve_notes_dir
 from ..models import ExportPreview, ExportResult
 from ..storage.repository import normalize_themes
 from .base import (
@@ -26,6 +27,21 @@ RELATION_LABELS = {
     "contradicts": "观点冲突",
     "extends": "延伸应用",
 }
+
+LINEAGE_RELATION_LABELS = {
+    "supports": "延续发展",
+    "extends": "延续发展",
+    "complements": "并行路线",
+    "contradicts": "反方观点",
+}
+
+_TOPIC_CATEGORY_RULES = (
+    ("组织与管理", ("组织", "管理", "放权", "自治", "人才", "领导", "团队", "文化", "工序", "作坊", "流水线", "科层")),
+    ("工作与社会", ("工作", "闲暇", "劳动", "消费", "职业", "社会", "伦理", "意义", "阶层")),
+    ("投资与决策", ("投资", "护城河", "复利", "赔率", "概率", "风险", "周期", "资本", "市场", "估值", "决策", "商业")),
+    ("方法与认知", ("方法", "思维", "认知", "写作", "笔记", "卡片", "系统", "心智", "学习", "逻辑")),
+    ("历史与制度", ("历史", "制度", "财政", "文明", "国家", "帝国", "演化", "经济史")),
+)
 
 
 def _extract_finished_date(book: dict[str, Any]) -> str:
@@ -118,49 +134,323 @@ def _build_obsidian_header(book: dict[str, Any], *, use_obsidian_callouts: bool 
     return "\n".join(frontmatter)
 
 
+def _infer_topic_category(explicit: str, themes: list[str], title: str) -> str:
+    raw = str(explicit or "").strip()
+    if raw:
+        return raw
+    joined = " ".join([*themes, title or ""])
+    for cat_name, keywords in _TOPIC_CATEGORY_RULES:
+        if any(kw in joined for kw in keywords):
+            return cat_name
+    if themes:
+        return themes[0]
+    return "专题阅读"
+
+
+def _split_markdown_h2(body: str) -> tuple[str, list[tuple[str, str]]]:
+    text = (body or "").replace("\r\n", "\n").strip()
+    if not text:
+        return "", []
+    matches = list(re.finditer(r"^##\s+(.+?)\s*$", text, flags=re.MULTILINE))
+    if not matches:
+        return text, []
+    preamble = text[: matches[0].start()].strip()
+    sections: list[tuple[str, str]] = []
+    for idx, m in enumerate(matches):
+        heading = m.group(1).strip()
+        start = m.end()
+        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(text)
+        sections.append((heading, text[start:end].strip()))
+    return preamble, sections
+
+
+def _first_sentence(text: str, *, max_len: int = 120) -> str:
+    cleaned = re.sub(r"\s+", " ", str(text or "").strip())
+    if not cleaned:
+        return ""
+    m = re.match(r"^(.+?[。！？.!?])", cleaned)
+    sentence = m.group(1).strip() if m else cleaned
+    return sentence[:max_len].strip()
+
+
+def _extract_year_key(book: dict[str, Any], fallback_idx: int) -> tuple[int, int]:
+    pub = str(book.get("publish_time") or "").strip()
+    if m := re.search(r"(\d{4})", pub):
+        return (int(m.group(1)), fallback_idx)
+    return (9999, fallback_idx)
+
+
+def _collect_topic_citations(source_books: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    citations: list[dict[str, Any]] = []
+    seen_quotes: set[str] = set()
+    for book in source_books:
+        evidence = [
+            ev for ev in (book.get("evidence") or [])
+            if ev.get("kind") != "crowd_highlight" and str(ev.get("quote_text") or "").strip()
+        ]
+        if not evidence:
+            continue
+        ev_by_id = {ev["id"]: ev for ev in evidence if ev.get("id")}
+        ordered: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        for th in book.get("threads") or []:
+            for eid in th.get("evidence_ids") or []:
+                if eid in ev_by_id and eid not in seen_ids:
+                    ordered.append(ev_by_id[eid])
+                    seen_ids.add(eid)
+        for ev in evidence:
+            eid = str(ev.get("id") or "")
+            if eid and eid in seen_ids:
+                continue
+            ordered.append(ev)
+        picked = 0
+        for ev in ordered:
+            quote = re.sub(r"\s+", " ", str(ev.get("quote_text") or "").strip())
+            if not quote or quote[:80] in seen_quotes:
+                continue
+            seen_quotes.add(quote[:80])
+            citations.append(
+                {
+                    "cid": len(citations) + 1,
+                    "book_id": book.get("id", ""),
+                    "book_title": book["title"],
+                    "chapter": str(ev.get("chapter_title") or "正文摘录").strip(),
+                    "quote": quote,
+                }
+            )
+            picked += 1
+            if picked >= 2:
+                break
+    return citations
+
+
 def render_topic_card_markdown(
     card: dict[str, Any],
     books_by_id: dict[str, dict[str, Any]],
     *,
+    cross_links: list[dict[str, Any]] | None = None,
     use_obsidian_callouts: bool = True,
 ) -> str:
-    source_titles = [
-        books_by_id[bid]["title"]
+    """
+    渲染符合《主题阅读》规范且可被书斋看板完整回读的跨书主题笔记：
+    - 标准 YAML frontmatter（type: 主题阅读 / category / title / tab_title / 主题 / books）
+    - 标准章节结构（## 思想脉络 / ## 核心主张 / ## 核心分歧 / ## 综合判断 / ## 原文引证 / ## 来源书目）
+    - 完整保留受管区标记与尾部 ## 我的补充 手写保护区
+    """
+    source_books = [
+        books_by_id[bid]
         for bid in (card.get("source_book_ids") or [])
         if bid in books_by_id
     ]
-    lines = [
+    source_titles = [b["title"] for b in source_books]
+    source_id_set = {b["id"] for b in source_books if b.get("id")}
+
+    # 聚合主题标签（优先卡片显式标签，再汇集关联书目主题）
+    raw_themes: list[str] = list(card.get("themes") or [])
+    for bk in source_books:
+        raw_themes.extend(
+            normalize_themes(
+                bk.get("themes")
+                if bk.get("themes") is not None
+                else (bk.get("metadata") or {}).get("themes")
+            )
+        )
+    themes = normalize_themes(raw_themes)
+
+    title = str(card.get("title") or "未命名主题").strip()
+    tab_title = str(card.get("tab_title") or title[:16]).strip()
+    category = _infer_topic_category(str(card.get("category") or ""), themes, title)
+
+    fm_lines = [
         "---",
-        "type: 跨书专题卡片",
-        "sources:",
-        *[f"  - {_yaml_text(t)}" for t in source_titles],
-        "---",
-        "",
+        "type: 主题阅读",
+        f"category: {_yaml_text(category)}",
+        f"title: {_yaml_text(title)}",
+        f"tab_title: {_yaml_text(tab_title)}",
     ]
-    header = "\n".join(lines)
-    lines = [
-        f"# {card['title']}",
-        "",
-    ]
-    if card.get("summary"):
-        lines.extend([card["summary"].strip(), ""])
-    if card.get("body_markdown"):
-        lines.extend([card["body_markdown"].strip(), ""])
-    if card.get("open_tensions"):
-        lines.extend(["## 仍需保持的张力", ""])
-        for tension in card["open_tensions"]:
-            lines.append(f"- {tension}")
-        lines.append("")
-    if source_titles:
-        lines.extend(["## 来源书目", ""])
-        for title in source_titles:
-            fname = safe_filename(title)
-            if use_obsidian_callouts:
-                lines.append(f"- [[../{fname}|《{title}》]]")
+    if themes:
+        fm_lines.append("主题:")
+        fm_lines.extend(f"  - {_yaml_text(t)}" for t in themes)
+    fm_lines.append("books:")
+    fm_lines.extend(f"  - {_yaml_text(t)}" for t in source_titles)
+    fm_lines.extend(["---", ""])
+    header = "\n".join(fm_lines)
+
+    # 筛选与当前专题相关的跨书关联
+    link_ids = set(card.get("cross_link_ids") or [])
+    related_links: list[dict[str, Any]] = []
+    for lnk in cross_links or []:
+        if (lnk.get("id") in link_ids) or (
+            lnk.get("source_book_id") in source_id_set and lnk.get("target_book_id") in source_id_set
+        ):
+            related_links.append(lnk)
+
+    preamble, existing_h2_list = _split_markdown_h2(str(card.get("body_markdown") or ""))
+    existing_h2 = dict(existing_h2_list)
+
+    body_lines: list[str] = [f"# {title}", ""]
+    summary = str(card.get("summary") or "").strip()
+    if summary:
+        body_lines.extend([summary, ""])
+
+    citations = _collect_topic_citations(source_books)
+    cite_by_book: dict[str, list[int]] = {}
+    for ci in citations:
+        cite_by_book.setdefault(str(ci["book_id"]), []).append(int(ci["cid"]))
+
+    # 1. ## 思想脉络
+    existing_lineage = (
+        existing_h2.get("思想脉络")
+        or existing_h2.get("理论脉络")
+        or existing_h2.get("演进脉络")
+        or existing_h2.get("发展脉络")
+    )
+    if existing_lineage:
+        body_lines.extend(["## 思想脉络", "", existing_lineage, ""])
+    elif source_books:
+        body_lines.extend(["## 思想脉络", ""])
+        ordered_books = [
+            bk
+            for _, bk in sorted(
+                enumerate(source_books),
+                key=lambda pair: _extract_year_key(pair[1], pair[0]),
+            )
+        ]
+        rel_by_book: dict[str, str] = {}
+        for lnk in related_links:
+            rel_label = LINEAGE_RELATION_LABELS.get(str(lnk.get("relation_type") or ""), "并行路线")
+            rel_by_book.setdefault(str(lnk.get("target_book_id") or ""), rel_label)
+        prev_title = ""
+        for idx, bk in enumerate(ordered_books, start=1):
+            pub = str(bk.get("publish_time") or "").strip()
+            era = pub if pub else f"阶段 {idx}"
+            if idx == 1:
+                relation = "理论源头"
+                stage = "基础视角"
             else:
-                lines.append(f"- [《{title}》](../{fname}.md)")
-        lines.append("")
-    block = topic_block("\n".join(lines).rstrip())
+                relation = rel_by_book.get(str(bk.get("id") or ""), "并行路线")
+                stage = relation
+            body_lines.append(f"### {idx}. {era}｜{stage}｜《{bk['title']}》")
+            author = str(bk.get("author") or "").strip()
+            if author:
+                body_lines.append(f"- 作者：{author}")
+            body_lines.append(f"- 关系：{relation}")
+            if prev_title:
+                body_lines.append(f"- 上游：《{prev_title}》")
+            node_desc = (
+                _first_sentence(str(bk.get("overview_markdown") or ""))
+                or _first_sentence(str(bk.get("intro") or ""))
+                or (
+                    f"围绕「{bk['threads'][0]['title']}」展开核心分析。"
+                    if (bk.get("threads") or [])
+                    else f"从《{bk['title']}》的经验材料切入该议题。"
+                )
+            )
+            body_lines.extend([node_desc, ""])
+            prev_title = bk["title"]
+
+    # 2. ## 核心主张
+    existing_claims = existing_h2.get("核心主张")
+    if existing_claims:
+        body_lines.extend(["## 核心主张", "", existing_claims, ""])
+    else:
+        claim_blocks: list[tuple[str, str]] = []
+        if preamble:
+            claim_blocks.append(("主题综合要点", preamble))
+        for heading, content in existing_h2_list:
+            if heading in {
+                "思想脉络", "理论脉络", "演进脉络", "发展脉络",
+                "核心主张", "核心分歧", "分歧所在", "综合判断", "合起来看", "原文引证", "原文依据", "来源书目",
+            }:
+                continue
+            if content:
+                claim_blocks.append((heading, content))
+        for bk in source_books:
+            cids = cite_by_book.get(str(bk.get("id") or ""), [])
+            cite_suffix = "".join(f"[{cid}]" for cid in cids)
+            threads = bk.get("threads") or []
+            if threads:
+                th = threads[0]
+                sub_title = f"《{bk['title']}》：{th['title']}"
+                prose = str(th.get("prose_markdown") or "").strip() or _first_sentence(str(bk.get("overview_markdown") or ""))
+                if prose:
+                    claim_blocks.append((sub_title, f"{prose}{cite_suffix}"))
+            else:
+                overview = _first_sentence(str(bk.get("overview_markdown") or "") or str(bk.get("intro") or ""))
+                if overview:
+                    claim_blocks.append((f"《{bk['title']}》的核心视角", f"{overview}{cite_suffix}"))
+                elif cite_suffix:
+                    claim_blocks.append((f"《{bk['title']}》的关键记录", f"《{bk['title']}》围绕本主题提供了直接原文依据{cite_suffix}。"))
+        if claim_blocks:
+            body_lines.extend(["## 核心主张", ""])
+            for sub_t, sub_body in claim_blocks:
+                body_lines.extend([f"### {sub_t}", "", sub_body, ""])
+
+    # 3. ## 核心分歧
+    existing_clashes = existing_h2.get("核心分歧") or existing_h2.get("分歧所在")
+    if existing_clashes:
+        body_lines.extend(["## 核心分歧", "", existing_clashes, ""])
+    else:
+        clash_entries: list[tuple[str, str]] = []
+        for idx, tension in enumerate(card.get("open_tensions") or [], start=1):
+            t_text = str(tension or "").strip()
+            if not t_text:
+                continue
+            clash_title = f"待检验分歧 {idx}" if len(card.get("open_tensions") or []) > 1 else "核心张力与适用边界"
+            clash_entries.append((clash_title, t_text))
+        for lnk in related_links:
+            rationale = str(lnk.get("rationale") or "").strip()
+            if not rationale:
+                continue
+            rel_label = RELATION_LABELS.get(str(lnk.get("relation_type") or ""), "跨书对照")
+            s_t = lnk.get("source_book_title") or books_by_id.get(lnk.get("source_book_id", ""), {}).get("title", "")
+            t_t = lnk.get("target_book_title") or books_by_id.get(lnk.get("target_book_id", ""), {}).get("title", "")
+            c_title = f"《{s_t}》与《{t_t}》的{rel_label}" if (s_t and t_t) else rel_label
+            if all(rationale != existing_body for _, existing_body in clash_entries):
+                clash_entries.append((c_title, rationale))
+        if clash_entries:
+            body_lines.extend(["## 核心分歧", ""])
+            for c_title, c_body in clash_entries:
+                body_lines.extend([f"### {c_title}", "", c_body, ""])
+
+    # 4. ## 综合判断（不重复粘贴 summary 原文，避免单一摘要在文档中出现多次）
+    existing_synth = existing_h2.get("综合判断") or existing_h2.get("合起来看")
+    if existing_synth:
+        body_lines.extend(["## 综合判断", "", existing_synth, ""])
+    else:
+        synth_parts: list[str] = []
+        for lnk in related_links[:2]:
+            rat = str(lnk.get("rationale") or "").strip()
+            if rat and rat not in synth_parts:
+                synth_parts.append(rat)
+        if not synth_parts and source_titles:
+            joined_books = "、".join(f"《{t}》" for t in source_titles)
+            synth_parts.append(f"将{joined_books}并置比较，有助于明确各自结论的适用前提与实践取舍边界。")
+        if synth_parts:
+            body_lines.extend(["## 综合判断", "", "\n\n".join(synth_parts), ""])
+
+    # 5. ## 原文引证
+    existing_cites = existing_h2.get("原文引证") or existing_h2.get("原文依据")
+    if existing_cites:
+        body_lines.extend(["## 原文引证", "", existing_cites, ""])
+    elif citations:
+        body_lines.extend(["## 原文引证", ""])
+        for ci in citations:
+            body_lines.append(f"- [{ci['cid']}] 《{ci['book_title']}》· {ci['chapter']}：“{ci['quote']}”")
+        body_lines.append("")
+
+    # 6. ## 来源书目
+    if source_titles:
+        body_lines.extend(["## 来源书目", ""])
+        for s_title in source_titles:
+            fname = safe_filename(s_title)
+            if use_obsidian_callouts:
+                body_lines.append(f"- [[../{fname}|《{s_title}》]]")
+            else:
+                body_lines.append(f"- [《{s_title}》](../{fname}.md)")
+        body_lines.append("")
+
+    block = topic_block("\n".join(body_lines).rstrip())
     return f"{header}\n{block}\n\n## 我的补充\n"
 
 
@@ -179,6 +469,9 @@ def build_obsidian_canvas_json(
     nodes: list[dict[str, Any]] = []
     edges: list[dict[str, Any]] = []
 
+    clean_folder = str(folder_name or "").strip().strip("/\\")
+    prefix = f"{clean_folder}/" if clean_folder else ""
+
     col_gap = 360
     book_node_ids: dict[str, str] = {}
 
@@ -189,7 +482,7 @@ def build_obsidian_canvas_json(
             {
                 "id": nid,
                 "type": "file",
-                "file": f"{folder_name}/{safe_filename(book['title'])}.md",
+                "file": f"{prefix}{safe_filename(book['title'])}.md",
                 "x": idx * col_gap,
                 "y": 0,
                 "width": 300,
@@ -206,7 +499,7 @@ def build_obsidian_canvas_json(
                 {
                     "id": tid,
                     "type": "file",
-                    "file": f"{folder_name}/主题阅读/{safe_filename(topic['title'])}.md",
+                    "file": f"{prefix}主题阅读/{safe_filename(topic['title'])}.md",
                     "x": offset_x + idx * col_gap,
                     "y": 320,
                     "width": 310,
@@ -255,6 +548,7 @@ def preview_obsidian_export(
     cross_links: list[dict[str, Any]] | None = None,
     include_canvas: bool = True,
     use_obsidian_callouts: bool = True,
+    notes_dir: Path | None = None,
 ) -> ExportPreview:
     related_topics = [
         t for t in (topics or []) if book["id"] in (t.get("source_book_ids") or [])
@@ -268,7 +562,21 @@ def preview_obsidian_export(
     evidence = render_evidence_index_markdown(book, use_obsidian_callouts=use_obsidian_callouts)
     full_md = merge_managed_markdown(None, header_markdown=header, synthesis_markdown=synthesis, evidence_markdown=evidence)
 
-    rel_book_path = f"{folder_name}/{safe_filename(book['title'])}.md"
+    warnings: list[str] = []
+    if notes_dir is not None:
+        resolved = resolve_notes_dir(vault_override=notes_dir, folder_override="")
+        rel_folder = resolved.relative_folder
+        warnings.extend(resolved.warnings)
+    elif (vault_path or "").strip():
+        resolved = resolve_notes_dir(vault_override=vault_path, folder_override=folder_name)
+        rel_folder = resolved.relative_folder
+        warnings.extend(resolved.warnings)
+    else:
+        rel_folder = str(folder_name or "").strip().strip("/\\")
+        warnings.append("尚未配置阅读笔记目录，导出将默认写入本地 exports/obsidian 目录。")
+
+    rel_prefix = f"{rel_folder}/" if rel_folder else ""
+    rel_book_path = f"{rel_prefix}{safe_filename(book['title'])}.md"
     files: list[dict[str, Any]] = [
         {"path": rel_book_path, "kind": "markdown", "content": full_md},
     ]
@@ -277,11 +585,12 @@ def preview_obsidian_export(
     for topic in related_topics:
         files.append(
             {
-                "path": f"{folder_name}/主题阅读/{safe_filename(topic['title'])}.md",
+                "path": f"{rel_prefix}主题阅读/{safe_filename(topic['title'])}.md",
                 "kind": "markdown",
                 "content": render_topic_card_markdown(
                     topic,
                     books_by_id,
+                    cross_links=cross_links,
                     use_obsidian_callouts=use_obsidian_callouts,
                 ),
             }
@@ -292,19 +601,15 @@ def preview_obsidian_export(
             all_books or [book],
             topics or [],
             cross_links or [],
-            folder_name=folder_name,
+            folder_name=rel_folder,
         )
         files.append(
             {
-                "path": f"{folder_name}/阅读思想星图.canvas",
+                "path": f"{rel_prefix}阅读思想星图.canvas",
                 "kind": "canvas",
                 "content": json.dumps(canvas_obj, ensure_ascii=False, indent=2) + "\n",
             }
         )
-
-    warnings: list[str] = []
-    if not (vault_path or "").strip():
-        warnings.append("尚未配置 Obsidian Vault 路径，导出将默认写入本地 exports/obsidian 目录。")
 
     return ExportPreview(
         target="obsidian",
@@ -318,8 +623,10 @@ def preview_obsidian_export(
 def execute_obsidian_export(
     book: dict[str, Any],
     *,
-    target_root: Path,
+    target_root: Path | None = None,
     folder_name: str = "阅读",
+    notes_dir: Path | None = None,
+    canvas_folder: str | None = None,
     topics: list[dict[str, Any]] | None = None,
     all_books: list[dict[str, Any]] | None = None,
     cross_links: list[dict[str, Any]] | None = None,
@@ -337,9 +644,19 @@ def execute_obsidian_export(
     )
     evidence = render_evidence_index_markdown(book, use_obsidian_callouts=use_obsidian_callouts)
 
-    root = target_root.expanduser().resolve()
-    book_file = root / folder_name / f"{safe_filename(book['title'])}.md"
-    warnings: list[str] = []
+    if notes_dir is not None:
+        resolution = resolve_notes_dir(vault_override=notes_dir, folder_override="")
+    elif target_root is not None:
+        resolution = resolve_notes_dir(vault_override=target_root, folder_override=folder_name)
+    else:
+        raise ValueError("必须提供 notes_dir 或 target_root。")
+
+    final_dir = resolution.notes_dir
+    assert final_dir is not None
+    eff_canvas_folder = resolution.relative_folder if canvas_folder is None else canvas_folder
+
+    book_file = final_dir / f"{safe_filename(book['title'])}.md"
+    warnings: list[str] = list(resolution.warnings)
     written: list[str] = []
     protected: list[str] = []
 
@@ -378,18 +695,22 @@ def execute_obsidian_export(
     ))
     books_by_id = {b["id"]: b for b in (all_books or [book])}
     for topic in related_topics:
-        topic_file = root / folder_name / "主题阅读" / f"{safe_filename(topic['title'])}.md"
+        topic_file = final_dir / "主题阅读" / f"{safe_filename(topic['title'])}.md"
         write_note(topic_file, render_topic_card_markdown(
-            topic, books_by_id, use_obsidian_callouts=use_obsidian_callouts,
+            topic,
+            books_by_id,
+            cross_links=cross_links,
+            use_obsidian_callouts=use_obsidian_callouts,
         ))
 
     if include_canvas:
-        canvas_file = root / folder_name / "阅读思想星图.canvas"
+        canvas_file = final_dir / "阅读思想星图.canvas"
+        canvas_file.parent.mkdir(parents=True, exist_ok=True)
         canvas_obj = build_obsidian_canvas_json(
             all_books or [book],
             topics or [],
             cross_links or [],
-            folder_name=folder_name,
+            folder_name=eff_canvas_folder,
         )
         canvas_file.write_text(json.dumps(canvas_obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         written.append(str(canvas_file))
@@ -400,5 +721,10 @@ def execute_obsidian_export(
         message=f"已更新 {len(written)} 个文件。" + (f"另有 {len(protected)} 个文件保留原件，未更新。" if protected else ""),
         written_paths=written,
         warnings=warnings,
-        details={"protected_paths": protected},
+        details={
+            "protected_paths": protected,
+            "notes_dir": str(final_dir),
+            "resolution_source": resolution.source,
+            "legacy_dirs": resolution.legacy_dirs,
+        },
     )

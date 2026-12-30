@@ -5,14 +5,49 @@ from __future__ import annotations
 import re
 
 from ..models import NormalizedBookPayload, NormalizedChapter, NormalizedEvidence
-from .base import parse_flexible_date, stable_hash
+from .base import StableUidTracker, parse_flexible_date, stable_hash
 
 THOUGHT_DATE_RE = re.compile(
     r"^[◆•·\-\*]\s*(\d{4}[/\-年]\d{1,2}[/\-月]\d{1,2}[^\n]*?)\s*(?:发表想法|想法|笔记)\s*$"
 )
 SUMMARY_LINE_RE = re.compile(r"^\d+\s*个笔记$")
 REVIEW_HEADER_RE = re.compile(r"^(?:点评|书评)\s*$")
+CHAPTER_PREFIX_RE = re.compile(
+    r"^(?:第\s*[一二三四五六七八九十百千\d]+\s*[章节篇回部]|序言?|前言|导言|导论|引子|后记|跋|附录|尾声|Chapter\s+\d+)",
+    re.I,
+)
 SOURCE_QUOTE_PREFIXES = (">> ", ">>", "> ", "原文：", "原文:")
+
+
+def _clean_header_title(raw: str) -> str:
+    return re.sub(r"^[《#*\s]+|[》\s]+$", "", str(raw or "")).strip()
+
+
+def _looks_like_author_line(line: str, *, title: str) -> bool:
+    stripped = str(line or "").strip()
+    if not stripped:
+        return False
+    if re.match(r"^(?:作者|著)[:：]\s*\S+", stripped):
+        return True
+    if len(stripped) > 48:
+        return False
+    if stripped.startswith(
+        ("◆", ">>", ">", "#", "•", "-", "*", "原文：", "原文:", "想法：", "想法:", "笔记：", "笔记:", "点评：", "点评:")
+    ):
+        return False
+    if SUMMARY_LINE_RE.match(stripped) or THOUGHT_DATE_RE.match(stripped) or REVIEW_HEADER_RE.match(stripped):
+        return False
+    if CHAPTER_PREFIX_RE.match(stripped):
+        return False
+    if stripped.startswith("《") and stripped.endswith("》"):
+        return False
+    if _clean_header_title(stripped) and _clean_header_title(stripped) == _clean_header_title(title):
+        return False
+    if stripped.endswith(("。", "！", "？", "”", ".", "!", "?", "；", ";", "：", ":")):
+        return False
+    if any(p in stripped for p in ("。", "！", "？", "，", "；")):
+        return False
+    return True
 
 
 def parse_weread_text(
@@ -33,21 +68,27 @@ def parse_weread_text(
     if not non_empty:
         raise ValueError("微信读书笔记文本为空。")
 
-    # 提取书名与作者
+    # 提取书名与作者（手动指定 title_hint 时不把首行书名或正文句误当作作者）
     title = title_hint.strip()
     author = author_hint.strip()
     cursor = 0
 
     first_line = non_empty[0][1]
     if not title:
-        title = re.sub(r"^[《#*\s]+|[》\s]+$", "", first_line).strip()
+        title = _clean_header_title(first_line)
         cursor = 1
+    else:
+        cleaned_first = _clean_header_title(first_line)
+        if cleaned_first == _clean_header_title(title) or (
+            first_line.startswith("《") and first_line.endswith("》")
+        ):
+            cursor = 1
 
     if cursor < len(non_empty):
         second = non_empty[cursor][1]
-        if not second.startswith(("◆", ">>", ">", "第", "#")) and not SUMMARY_LINE_RE.match(second) and len(second) <= 48:
+        if _looks_like_author_line(second, title=title):
             if not author:
-                author = re.sub(r"^(?:作者[:：\s]*)", "", second).strip()
+                author = re.sub(r"^(?:作者|著)[:：\s]*", "", second).strip()
             cursor += 1
 
     if cursor < len(non_empty) and SUMMARY_LINE_RE.match(non_empty[cursor][1]):
@@ -58,19 +99,26 @@ def parse_weread_text(
     current_chapter = "未分章节"
     chapters_seen: list[str] = []
     evidence: list[NormalizedEvidence] = []
+    uid_tracker = StableUidTracker("wrtxt", book_key=title)
 
     i = start_line_idx
     n = len(lines)
     pending_thought_date: str | None = None
     pending_thought_lines: list[str] = []
     in_review_section = False
+    can_attach_note = False
 
     def flush_thought(quote_override: str = "") -> None:
-        nonlocal pending_thought_date, pending_thought_lines
+        nonlocal pending_thought_date, pending_thought_lines, can_attach_note
         thought_body = "\n".join(line for line in pending_thought_lines if line.strip()).strip()
         if thought_body or quote_override:
             kind = "thought"
-            uid = f"wrtxt:{stable_hash(title, current_chapter, quote_override[:64], thought_body[:64])}"
+            uid = uid_tracker.next_uid(
+                kind=kind,
+                chapter_title=current_chapter,
+                quote_text=quote_override.strip(),
+                thought_text=thought_body,
+            )
             evidence.append(
                 NormalizedEvidence(
                     source_uid=uid,
@@ -83,10 +131,16 @@ def parse_weread_text(
             )
         pending_thought_date = None
         pending_thought_lines = []
+        can_attach_note = False
 
     while i < n:
         stripped = lines[i].strip()
-        if not stripped or stripped in ("-- 来自微信读书", "—— 来自微信读书"):
+        if not stripped:
+            can_attach_note = False
+            i += 1
+            continue
+        if stripped in ("-- 来自微信读书", "—— 来自微信读书"):
+            can_attach_note = False
             i += 1
             continue
 
@@ -96,6 +150,7 @@ def parse_weread_text(
             current_chapter = "全书点评"
             if current_chapter not in chapters_seen:
                 chapters_seen.append(current_chapter)
+            can_attach_note = False
             i += 1
             continue
 
@@ -105,6 +160,7 @@ def parse_weread_text(
             flush_thought()
             in_review_section = False
             pending_thought_date = parse_flexible_date(thought_match.group(1))
+            can_attach_note = False
             i += 1
             continue
 
@@ -123,16 +179,21 @@ def parse_weread_text(
                 len(body) <= 45
                 and not body.endswith(("。", "！", "？", "”", ".", "!", "?"))
                 and (
-                    next_non_empty.startswith((">>", ">", "◆", "原文"))
-                    or re.match(r"^(?:第[一二三四五六七八九十百千\d]+[章节篇回部]|序|前言|导言|引子|后记|跋|附录|Chapter\s+\d+)", body, re.I)
+                    next_non_empty.startswith((">>", ">", "◆", "原文", "想法：", "想法:", "笔记：", "笔记:", "点评：", "点评:"))
+                    or bool(CHAPTER_PREFIX_RE.match(body))
                 )
             )
             if looks_like_chapter:
                 current_chapter = body
                 if current_chapter not in chapters_seen:
                     chapters_seen.append(current_chapter)
+                can_attach_note = False
             else:
-                uid = f"wrtxt:{stable_hash(title, current_chapter, body[:80])}"
+                uid = uid_tracker.next_uid(
+                    kind="highlight",
+                    chapter_title=current_chapter,
+                    quote_text=body,
+                )
                 evidence.append(
                     NormalizedEvidence(
                         source_uid=uid,
@@ -141,6 +202,7 @@ def parse_weread_text(
                         quote_text=body,
                     )
                 )
+                can_attach_note = True
             i += 1
             continue
 
@@ -165,7 +227,11 @@ def parse_weread_text(
                 # 微信读书格式中「发表想法」后紧跟「原文：...」
                 flush_thought(quote_override=quote_text)
             else:
-                uid = f"wrtxt:{stable_hash(title, current_chapter, quote_text[:80])}"
+                uid = uid_tracker.next_uid(
+                    kind="highlight",
+                    chapter_title=current_chapter,
+                    quote_text=quote_text,
+                )
                 evidence.append(
                     NormalizedEvidence(
                         source_uid=uid,
@@ -174,17 +240,28 @@ def parse_weread_text(
                         quote_text=quote_text,
                     )
                 )
+                can_attach_note = True
             i = j
             continue
 
-        # 模式：想法：... / 点评：...（紧跟在上一条划线后）
+        # 模式：想法：... / 点评：...（仅在同章紧邻上一条未带批注的划线后挂接，否则作为独立想法保存）
         if stripped.startswith(("想法：", "想法:", "笔记：", "笔记:", "点评：", "点评:")):
             note_text = re.sub(r"^(?:想法|笔记|点评)[:：]\s*", "", stripped).strip()
-            if evidence and not evidence[-1].thought_text:
+            if (
+                can_attach_note
+                and evidence
+                and evidence[-1].chapter_title == current_chapter
+                and evidence[-1].quote_text
+                and not evidence[-1].thought_text
+            ):
                 evidence[-1].thought_text = note_text
                 evidence[-1].kind = "thought"
             else:
-                uid = f"wrtxt:{stable_hash(title, current_chapter, note_text[:80])}"
+                uid = uid_tracker.next_uid(
+                    kind="thought",
+                    chapter_title=current_chapter,
+                    thought_text=note_text,
+                )
                 evidence.append(
                     NormalizedEvidence(
                         source_uid=uid,
@@ -194,6 +271,7 @@ def parse_weread_text(
                         thought_text=note_text,
                     )
                 )
+            can_attach_note = False
             i += 1
             continue
 
@@ -206,7 +284,11 @@ def parse_weread_text(
         # 如果处于全书点评区
         if in_review_section:
             if stripped not in ("认为好看", "认为一般", "认为不行"):
-                uid = f"wrtxt:{stable_hash(title, 'review', stripped[:80])}"
+                uid = uid_tracker.next_uid(
+                    kind="thought",
+                    chapter_title="全书点评",
+                    thought_text=stripped,
+                )
                 evidence.append(
                     NormalizedEvidence(
                         source_uid=uid,
@@ -216,6 +298,7 @@ def parse_weread_text(
                         thought_text=stripped,
                     )
                 )
+            can_attach_note = False
             i += 1
             continue
 
@@ -223,16 +306,21 @@ def parse_weread_text(
         if (
             len(stripped) <= 42
             and not stripped.endswith(("。", "！", "？", "”"))
-            and re.match(r"^(?:第[一二三四五六七八九十百千\d]+[章节篇回部]|序言?|前言|导言|后记|附录|Chapter\s+\d+)", stripped, re.I)
+            and CHAPTER_PREFIX_RE.match(stripped)
         ):
             current_chapter = stripped
             if current_chapter not in chapters_seen:
                 chapters_seen.append(current_chapter)
+            can_attach_note = False
             i += 1
             continue
 
         # 普通段落作为划线收录
-        uid = f"wrtxt:{stable_hash(title, current_chapter, stripped[:80])}"
+        uid = uid_tracker.next_uid(
+            kind="highlight",
+            chapter_title=current_chapter,
+            quote_text=stripped,
+        )
         evidence.append(
             NormalizedEvidence(
                 source_uid=uid,
@@ -241,6 +329,7 @@ def parse_weread_text(
                 quote_text=stripped,
             )
         )
+        can_attach_note = True
         i += 1
 
     flush_thought()

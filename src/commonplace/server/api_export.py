@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
+from ..config import resolve_notes_dir
 from ..exporters import (
     execute_enex_export,
     execute_flomo_export,
@@ -45,20 +46,48 @@ def _load_book_or_404(rt: AppRuntime, book_id: str) -> dict[str, Any]:
     return book
 
 
+def _hydrate_books_for_topics(
+    rt: AppRuntime,
+    current_book: dict[str, Any],
+    all_books: list[dict[str, Any]],
+    topics: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    needed_ids: set[str] = set()
+    for topic in topics:
+        if current_book["id"] in (topic.get("source_book_ids") or []):
+            needed_ids.update(topic.get("source_book_ids") or [])
+    hydrated: list[dict[str, Any]] = []
+    for item in all_books:
+        bid = item["id"]
+        if bid == current_book["id"]:
+            hydrated.append(current_book)
+        elif bid in needed_ids:
+            hydrated.append(rt.repo.get_book(bid) or item)
+        else:
+            hydrated.append(item)
+    return hydrated
+
+
 @router.post("/export/preview")
 def api_export_preview(req: ExportRequest, rt: AppRuntime = Depends(get_runtime)) -> dict[str, Any]:
     book = _load_book_or_404(rt, req.book_id)
     exp_cfg = rt.config().get("exporters") or {}
     topics = rt.repo.list_topic_cards()
-    all_books = rt.repo.list_books()
+    all_books = _hydrate_books_for_topics(rt, book, rt.repo.list_books(), topics)
     cross_links = rt.repo.list_cross_links()
     target = req.target.strip().lower()
 
     if target == "obsidian":
+        full_cfg = rt.config()
+        resolution = resolve_notes_dir(
+            full_cfg,
+            vault_override=req.vault_path_override.strip() or None,
+        )
         preview = preview_obsidian_export(
             book,
-            vault_path=req.vault_path_override or str(exp_cfg.get("obsidian_vault") or ""),
-            folder_name=str(exp_cfg.get("obsidian_folder") or "阅读"),
+            vault_path=str(resolution.notes_dir or ""),
+            folder_name=resolution.relative_folder,
+            notes_dir=resolution.notes_dir,
             topics=topics,
             all_books=all_books,
             cross_links=cross_links,
@@ -89,18 +118,22 @@ def api_export_execute(req: ExportRequest, rt: AppRuntime = Depends(get_runtime)
     book = _load_book_or_404(rt, req.book_id)
     exp_cfg = rt.config().get("exporters") or {}
     topics = rt.repo.list_topic_cards()
-    all_books = rt.repo.list_books()
+    all_books = _hydrate_books_for_topics(rt, book, rt.repo.list_books(), topics)
     cross_links = rt.repo.list_cross_links()
     target = req.target.strip().lower()
     out_dir = Path(req.output_dir_override).expanduser() if req.output_dir_override.strip() else rt.paths.exports_dir
 
     if target == "obsidian":
-        vault_raw = req.vault_path_override.strip() or str(exp_cfg.get("obsidian_vault") or "").strip()
-        target_root = Path(vault_raw).expanduser() if vault_raw else (out_dir / "obsidian")
+        full_cfg = rt.config()
+        resolution = resolve_notes_dir(
+            full_cfg,
+            vault_override=req.vault_path_override.strip() or None,
+            fallback_dir=out_dir / "obsidian",
+        )
         result = execute_obsidian_export(
             book,
-            target_root=target_root,
-            folder_name=str(exp_cfg.get("obsidian_folder") or "阅读"),
+            notes_dir=resolution.notes_dir,
+            canvas_folder=resolution.relative_folder,
             topics=topics,
             all_books=all_books,
             cross_links=cross_links,

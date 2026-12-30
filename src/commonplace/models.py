@@ -73,6 +73,9 @@ class SyncDiffSummary:
     modified_ids: list[str] = field(default_factory=list)
     deleted_ids: list[str] = field(default_factory=list)
     skipped_ignored: bool = False
+    identity_conflict: bool = False
+    conflict_reason: str = ""
+    conflicting_book_ids: list[str] = field(default_factory=list)
     message: str = ""
 
     @classmethod

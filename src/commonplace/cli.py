@@ -14,7 +14,7 @@ from pathlib import Path
 import uvicorn
 
 from . import __version__
-from .config import get_app_paths, load_app_config, load_providers_config, restore_books
+from .config import get_app_paths, load_app_config, load_providers_config, resolve_notes_dir, restore_books
 from .demo import seed_demo_library
 from .exporters import (
     execute_enex_export,
@@ -180,17 +180,33 @@ def cmd_export(args: argparse.Namespace) -> int:
     if not book:
         print(json.dumps({"ok": False, "error": f"未找到书籍：{args.book_id}"}, ensure_ascii=False), file=sys.stderr)
         return 2
-    cfg = load_app_config(paths).get("exporters") or {}
+    full_cfg = load_app_config(paths)
+    cfg = full_cfg.get("exporters") or {}
     out = Path(args.out).expanduser() if args.out else paths.exports_dir
     topics = repo.list_topic_cards()
     target = args.target.lower()
     if target == "obsidian":
+        resolution = resolve_notes_dir(
+            full_cfg,
+            vault_override=args.out.strip() if args.out else None,
+            fallback_dir=paths.exports_dir / "obsidian",
+        )
+        needed_ids = {
+            bid
+            for t in topics
+            if book["id"] in (t.get("source_book_ids") or [])
+            for bid in (t.get("source_book_ids") or [])
+        }
+        all_books = [
+            book if b["id"] == book["id"] else (repo.get_book(b["id"]) or b if b["id"] in needed_ids else b)
+            for b in repo.list_books()
+        ]
         res = execute_obsidian_export(
             book,
-            target_root=out,
-            folder_name=str(cfg.get("obsidian_folder") or "阅读"),
+            notes_dir=resolution.notes_dir,
+            canvas_folder=resolution.relative_folder,
             topics=topics,
-            all_books=repo.list_books(),
+            all_books=all_books,
             cross_links=repo.list_cross_links(),
         )
     elif target == "notion":
