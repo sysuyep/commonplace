@@ -126,11 +126,17 @@ Commonplace 采用两层通用笔记结构：第一层为**单书笔记**（本�
 
 | 目标软件 | 导出适配方式 |
 |---|---|
-| **Obsidian** | 使用原生折叠与引用块（`> [!quote] 原文｜章节名`、`> [!question] 仍需解决`、`> [!note]- 章节名（N 条）`）、双向链接与可选 `.canvas` 白板 |
-| **Notion** | 转为页面属性与按章节分块的折叠块，自动分批写入以符合接口单次块数上限，保留全部划线 |
-| **通用 Markdown / Bear** | 使用标准引用语法（`> **原文｜章节名**`）与加粗提示（`**仍需解决**：...`） |
-| **印象笔记（`.enex`）/ Word（`.docx`）** | 通过 `export_reading_artifacts` 生成对应格式文件 |
-| **flomo / 离线 HTML** | flomo 导出提炼后的短卡；离线 HTML 生成可直接打印与分享的阅读报告 |
+| **Obsidian** | 使用原生折叠与引用块（`> [!quote] 原文｜章节名`、`> [!question] 仍需解决`、`> [!note]- 章节名（N 条）`）、双向链接与可选 `.canvas` 白板，完整输出 `## 延展研究` |
+| **Notion** | 自动识别目标数据库标题列，按块重上限分批写入并持久化检查点，完整输出 `## 延展研究` 与全部划线；超时或中断后重试复用原页面编号并核对已落盘批次，避免重复建页或重复追加 |
+| **通用 Markdown / Bear** | 使用标准引用语法（`> **原文｜章节名**`）与加粗提示（`**仍需解决**：...`），完整输出 `## 延展研究` |
+| **印象笔记（`.enex`）/ Word（`.docx`）** | 通过 `export_reading_artifacts` 或 `commonplace export` 生成对应格式文件，非空时均完整输出「延展研究」章节 |
+| **flomo / 离线 HTML** | 离线 HTML 完整输出「延展研究」章节与目录锚点；flomo 为延展研究预留卡片槽位（280 字以内完整输出，超过 280 字输出摘要并指明前往 Obsidian 笔记或 Commonplace 书斋看板单书详情页查看完整版），逐条记录发送检查点，超时结果未知时暂停提示人工核对 |
+
+**多端延展研究一致展示**：除上述六种导出格式外，网页书斋、DeepSeek Harness 桌面插件与离线阅读看板单书详情页均已展示已保存的延展研究（`research_markdown`）；无内容时不渲染空标题。
+
+**导出断点续传与超时控制**：命令行 `commonplace export <book_id> --target <target> [--out PATH] [--skip-uncertain] [--resend-uncertain] [--force-resend-uncertain]` 与 MCP `export_reading_artifacts` 均支持检查点续传：
+- Notion 遇到建页或追加超时时，重试会先核对远端目标再补发缺失批次；仅在明确核对后才使用 `--force-resend-uncertain`（或 `force_resend_uncertain=true`）。
+- flomo 遇到单条卡片发送超时且结果未知时，系统暂停并返回人工核对提示；核对后可通过 `--skip-uncertain` 跳过该条继续发送剩余卡片，或通过 `--resend-uncertain` 重发该条。
 
 **唯一导出笔记目录约定**：书斋设定与 Obsidian 导出共用唯一最终笔记目录（直接写入用户指定的最终笔记文件夹，不再额外拼接双层「阅读/阅读」）。当用户变更目录或检测到旧嵌套目录存在笔记文件时，系统仅提示差异清单，不自动移动用户文件。
 

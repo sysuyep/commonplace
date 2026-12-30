@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import mimetypes
+import posixpath
 import re
 import shutil
 import sqlite3
@@ -17,7 +18,7 @@ import unicodedata
 import zipfile
 from datetime import datetime, timezone
 from html.parser import HTMLParser
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 from xml.etree import ElementTree as ET
@@ -25,6 +26,23 @@ from xml.etree import ElementTree as ET
 
 BLOCK_TAGS = {"p", "li", "blockquote", "pre", "dt", "dd", "figcaption"}
 HEADING_TAGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
+VOID_TAGS = {
+    "area",
+    "base",
+    "br",
+    "col",
+    "embed",
+    "hr",
+    "img",
+    "input",
+    "link",
+    "meta",
+    "param",
+    "source",
+    "track",
+    "wbr",
+}
+SKIP_TAGS = {"script", "style", "svg", "math"}
 SUPPORTED = {".epub", ".pdf", ".azw3"}
 
 
@@ -73,48 +91,78 @@ class BlockParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.active_tag: str | None = None
-        self.depth = 0
+        self.tag_stack: list[str] = []
         self.parts: list[str] = []
         self.blocks: list[tuple[str, str]] = []
-        self.skip_depth = 0
+        self.skip_stack: list[str] = []
+
+    def _flush_block(self) -> None:
+        if self.active_tag is not None:
+            text = clean_text("".join(self.parts))
+            if text:
+                self.blocks.append((self.active_tag, text))
+        self.active_tag = None
+        self.tag_stack = []
+        self.parts = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         tag = tag.lower()
-        if tag in {"script", "style", "svg", "math"}:
-            self.skip_depth += 1
+        if tag in SKIP_TAGS:
+            self.skip_stack.append(tag)
             return
-        if self.skip_depth:
+        if self.skip_stack:
+            return
+        if tag in VOID_TAGS:
+            if tag == "br" and self.active_tag is not None:
+                self.parts.append("\n")
             return
         if tag in BLOCK_TAGS | HEADING_TAGS:
             if self.active_tag is None:
                 self.active_tag = tag
-                self.depth = 1
+                self.tag_stack = [tag]
+                self.parts = []
+            elif tag == "p" and self.active_tag == "p":
+                self._flush_block()
+                self.active_tag = tag
+                self.tag_stack = [tag]
                 self.parts = []
             else:
-                self.depth += 1
+                if self.parts and not self.parts[-1].endswith("\n"):
+                    self.parts.append("\n")
+                self.tag_stack.append(tag)
         elif self.active_tag is not None:
-            self.depth += 1
+            self.tag_stack.append(tag)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag = tag.lower()
+        if self.skip_stack:
+            return
         if tag == "br" and self.active_tag is not None:
             self.parts.append("\n")
 
     def handle_endtag(self, tag: str) -> None:
         tag = tag.lower()
-        if tag in {"script", "style", "svg", "math"} and self.skip_depth:
-            self.skip_depth -= 1
+        if tag in SKIP_TAGS:
+            if tag in self.skip_stack:
+                while self.skip_stack:
+                    popped = self.skip_stack.pop()
+                    if popped == tag:
+                        break
             return
-        if self.skip_depth or self.active_tag is None:
+        if self.skip_stack or self.active_tag is None:
             return
-        self.depth -= 1
-        if self.depth <= 0:
-            text = clean_text("".join(self.parts))
-            if text:
-                self.blocks.append((self.active_tag, text))
-            self.active_tag = None
-            self.depth = 0
-            self.parts = []
+        if tag in VOID_TAGS:
+            return
+        if tag in self.tag_stack:
+            while self.tag_stack:
+                popped = self.tag_stack.pop()
+                if popped == tag:
+                    break
+            if not self.tag_stack:
+                self._flush_block()
 
     def handle_data(self, data: str) -> None:
-        if not self.skip_depth and self.active_tag is not None:
+        if not self.skip_stack and self.active_tag is not None:
             self.parts.append(data)
 
 
@@ -122,7 +170,26 @@ def parse_html_blocks(raw: bytes) -> list[tuple[str, str]]:
     text = raw.decode("utf-8", errors="replace")
     parser = BlockParser()
     parser.feed(text)
+    parser.close()
+    parser._flush_block()
     return parser.blocks
+
+
+def resolve_epub_href(opf_rootfile: str, raw_href: str) -> str:
+    cleaned = unquote(raw_href.split("#", 1)[0].split("?", 1)[0]).replace("\\", "/").strip()
+    if not cleaned:
+        return ""
+    opf_dir = posixpath.dirname(opf_rootfile.replace("\\", "/"))
+    if cleaned.startswith("/"):
+        joined = cleaned.lstrip("/")
+    elif opf_dir:
+        joined = posixpath.join(opf_dir, cleaned)
+    else:
+        joined = cleaned
+    normalized = posixpath.normpath(joined)
+    if normalized in {"", ".", ".."} or normalized.startswith("../"):
+        return ""
+    return normalized.lstrip("/")
 
 
 def find_child_text(root: ET.Element, name: str) -> str:
@@ -153,13 +220,24 @@ def extract_epub(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]], dict
     with zipfile.ZipFile(path) as archive:
         broken_member = archive.testzip()
         names = set(archive.namelist())
+        normalized_names = {
+            posixpath.normpath(unquote(member).replace("\\", "/")).lstrip("/"): member
+            for member in archive.namelist()
+        }
         if "META-INF/container.xml" not in names:
             raise RuntimeError("EPUB is missing META-INF/container.xml")
         container = ET.fromstring(archive.read("META-INF/container.xml"))
-        rootfile = next(
+        rootfile_raw = next(
             (node.attrib.get("full-path") for node in container.iter() if local_name(node.tag) == "rootfile"),
             None,
         )
+        rootfile = None
+        if rootfile_raw:
+            if rootfile_raw in names:
+                rootfile = rootfile_raw
+            else:
+                norm_root = posixpath.normpath(unquote(rootfile_raw).replace("\\", "/")).lstrip("/")
+                rootfile = normalized_names.get(norm_root)
         if not rootfile or rootfile not in names:
             raise RuntimeError("EPUB OPF package document is missing")
         opf_root = ET.fromstring(archive.read(rootfile))
@@ -176,7 +254,7 @@ def extract_epub(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]], dict
         for node in opf_root.iter():
             if local_name(node.tag) == "item" and node.attrib.get("id") and node.attrib.get("href"):
                 manifest[node.attrib["id"]] = {
-                    "href": unquote(node.attrib["href"]),
+                    "href": node.attrib["href"],
                     "media_type": node.attrib.get("media-type", ""),
                     "properties": node.attrib.get("properties", ""),
                 }
@@ -185,7 +263,6 @@ def extract_epub(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]], dict
             for node in opf_root.iter()
             if local_name(node.tag) == "itemref" and node.attrib.get("idref")
         ]
-        opf_dir = PurePosixPath(rootfile).parent
         paragraphs: list[dict[str, Any]] = []
         chapter_seq = 0
         current_chapter = "Front matter"
@@ -198,8 +275,13 @@ def extract_epub(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]], dict
             if not item:
                 missing_spine += 1
                 continue
-            href = str(opf_dir / PurePosixPath(item["href"]))
-            if href not in names:
+            resolved_href = resolve_epub_href(rootfile, item["href"])
+            href = (
+                resolved_href
+                if resolved_href in names
+                else normalized_names.get(resolved_href, "")
+            )
+            if not href or href not in names:
                 missing_spine += 1
                 continue
             blocks = parse_html_blocks(archive.read(href))
@@ -212,7 +294,7 @@ def extract_epub(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]], dict
                 chapter_seq += 1
             elif chapter_seq == 0:
                 chapter_seq = 1
-                current_chapter = Path(item["href"]).stem
+                current_chapter = Path(resolved_href).stem
             for tag, text in blocks:
                 replacement_chars += text.count("�")
                 if tag in HEADING_TAGS:

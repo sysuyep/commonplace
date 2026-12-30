@@ -41,26 +41,27 @@
 
 - **用户已提供文件，或本地电子书库命中并获确认**：直接进入 `book_ingest.py` 质量检查与 `align_weread.py` 版本对齐，不重复询问。
 - **用户选择 B**：停在全文准备阶段，等待用户取得文件后再继续，不提前生成整书总结。
-- **用户选择 C**：仅处理用户主动提供的扫描件或照片，执行文字识别前先征得确认。
-- **用户选择 D**：基于目录、全部划线与个人想法展开讨论和整理，如实说明未阅读完整正文；若用户后续主动补充某段原文，将其并入对应划线上下文。
+- **用户选择 C**：仅处理用户主动提供的扫描件或照片，执行文字识别前先征得确认；识别或手录后的局部原文通过 `commonplace patch-context <book_id> (--text TEXT | --file PATH) [--evidence-id ID] [--source-label LABEL] [--level L2_snippet|L4_photo_voice]` 或 MCP `patch_book_context` 写入。局部补录仅提升对应条目的语境依据，不改变同书其他未补录条目的依据标注。
+- **用户选择 D**：基于目录、全部划线与个人想法展开讨论和整理，如实说明未阅读完整正文；若用户后续主动补充某段原文，通过 `patch-context` 或 `patch_book_context` 并入对应划线上下文。
 
 ## 三、提取全文、对齐划线与语境标注
 
-取得可用电子书后，按以下方式本地建索引并提取每条划线的上下文（不把整本电子书反复塞入对话上下文）：
+取得可用电子书后，按以下方式本地建索引并提取每条划线的上下文（不把整本电子书反复塞入对话上下文）。使用本地书库时可直接调用 `commonplace align <book_id> --ebook /absolute/path/book.epub [--before 2] [--after 3] [--max-attach N] [--confirmed]` 或 MCP `align_book_fulltext`；使用独立脚本时按以下步骤执行：
 
 ```bash
 # 1. 提取章节、段落并建立本地 SQLite 检索索引（原文件只读）
 python3 "${SKILL_DIR}/scripts/book_ingest.py" /absolute/path/book.epub \
   --cache-root ~/.commonplace/cache/books
 
-# 2. 对齐全部平台划线
+# 2. 对齐全部平台划线（默认覆盖全部命中条目；55%-85% 或译本差异须确认后加 --confirmed）
 python3 "${SKILL_DIR}/scripts/align_weread.py" \
   --manifest /path/manifest.json \
   --paragraphs /path/paragraphs.jsonl \
   --bookmarks /path/bookmarks.json \
-  --out /path/alignment.json
+  --out /path/alignment.json \
+  --context-out /path/contexts.json
 
-# 3. 为全部划线提取前后段落上下文
+# 3. 为全部已确认对齐的划线构建按原书章节顺序排列的上下文包
 python3 "${SKILL_DIR}/scripts/build_context.py" \
   --paragraphs /path/paragraphs.jsonl \
   --alignment /path/alignment.json \

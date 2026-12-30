@@ -12,7 +12,7 @@
 
 ### 方式 B：接口增量同步（可选，需已配置同步工具与密钥）
 
-若用户环境已安装微信读书接口同步工具并配置了 `WEREAD_API_KEY`（环境变量、本机配置或系统钥匙串）：
+若用户环境已安装微信读书接口同步工具并配置了微信读书接口密钥（环境变量优先级为 `COMMONPLACE_WEREAD_API_KEY` > `WEREAD_API_KEY`，非空环境变量优先于 `~/.commonplace/config.json` 持久值，仅运行时生效且不写回磁盘）：
 
 1. 先按书名检索确认 `bookId`，再拉取 `/book/info` 获取 ISBN、书名、作者、译者、出版社与出版时间。
 2. 拉取完整书内材料：`/book/chapterinfo`（目录）、`/book/getprogress`（阅读进度）、`/book/bookmarklist`（全部个人划线）以及完整分页后的 `/review/list/mine`（全部个人想法），严禁静默截断。
@@ -70,7 +70,13 @@
 
 ### 2. 移出、隐藏与恢复书目
 
-移出书架时，系统将书目写入 `ignored_books` 并隐藏，保留本地书库记录和笔记文件。隐藏期间，同步会跳过该书。恢复显示后可继续同步，重新导入时应保留手写内容。
+移出书架时，系统将书目写入 `ignored_books` 并执行可撤销隐藏，完整保留本地书库记录（含划线、语境、对话与思考主线）和外部笔记文件。隐藏期间，各导入入口统一跳过该书；恢复显示后原有内容完整恢复且可继续同步。
 
-- 用户可在书库设置中恢复书目，也可运行 `commonplace restore --book-id <书目编号>` 或调用 `restore_book`。
-- 只有用户明确要求彻底删除并再次确认后，才可清除本地书库中的该书及关联记录。此操作无法撤销，磁盘上的笔记文件仍会保留。
+- **隐藏书目（可撤销）**：运行 `commonplace remove (--book-id ID | --external-id ID | --title TITLE)`，或调用 MCP 工具 `remove_book`。
+- **恢复书目**：在书库设置中恢复，运行 `commonplace restore (--book-id ID | --external-id ID | --title TITLE | --all)`，或调用 MCP 工具 `restore_book`。
+- **彻底删除（不可撤销）**：只有用户明确要求彻底删除并再次确认后，才可清除本地书库中的该书及关联记录；磁盘上的外部笔记文件仍会保留。
+
+### 3. 全文对齐与局部补录入口速查
+
+- **全文对齐**：运行 `commonplace align <book_id> --ebook <path> [--before 2] [--after 3] [--max-attach N] [--confirmed]`，或调用 MCP 工具 `align_book_fulltext`（参数：`book_id`、`ebook_path`、`before`、`after`、`max_attach`、`confirmed`），遵循 55% / 85% 分级与未确认不写入规则（详见 [edition-alignment.md](edition-alignment.md)）。
+- **局部或纸书语境补录**：运行 `commonplace patch-context <book_id> (--text TEXT | --file PATH) [--evidence-id ID] [--source-label LABEL] [--level L2_snippet|L4_photo_voice]`，或调用 MCP 工具 `patch_book_context`（参数：`book_id`、`evidence_id`、`snippet_text`、`source_label`、`context_level`、`quote_text`、`thought_text`、`chapter_title`、`page_location`）。局部补录仅提升目标条目的语境依据，不影响同书其他条目。
