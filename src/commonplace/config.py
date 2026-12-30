@@ -355,7 +355,31 @@ def _safe_write_json(path: Path, data: dict[str, Any], *, private: bool = False)
             pass
 
 
-def load_app_config(paths: AppPaths) -> dict[str, Any]:
+_ENV_CONFIG_OVERRIDES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("llm", "api_key", ("COMMONPLACE_LLM_API_KEY", "READING_SYNTHESIS_LLM_API_KEY", "OPENAI_API_KEY")),
+    ("llm", "base_url", ("COMMONPLACE_LLM_BASE_URL", "READING_SYNTHESIS_LLM_BASE_URL", "OPENAI_BASE_URL")),
+    ("llm", "model", ("COMMONPLACE_LLM_MODEL", "READING_SYNTHESIS_LLM_MODEL", "OPENAI_MODEL")),
+    ("weread", "api_key", ("COMMONPLACE_WEREAD_API_KEY", "WEREAD_API_KEY")),
+    ("exporters", "notion_token", ("COMMONPLACE_NOTION_TOKEN", "COMMONPLACE_NOTION_API_KEY", "NOTION_API_KEY")),
+    ("exporters", "notion_books_db_id", ("COMMONPLACE_NOTION_BOOKS_DB_ID", "NOTION_BOOKS_DB_ID")),
+    ("exporters", "flomo_webhook_url", ("COMMONPLACE_FLOMO_WEBHOOK_URL", "FLOMO_WEBHOOK_URL")),
+)
+
+
+def get_active_env_overrides() -> dict[tuple[str, str], tuple[str, str]]:
+    """收集当前进程中已显式设置的非空配置环境变量（按优先级取首个有效值）。"""
+    active: dict[tuple[str, str], tuple[str, str]] = {}
+    for section, key, env_names in _ENV_CONFIG_OVERRIDES:
+        for env_name in env_names:
+            raw = os.environ.get(env_name)
+            if raw is not None and raw.strip():
+                active[(section, key)] = (env_name, raw.strip())
+                break
+    return active
+
+
+def load_stored_app_config(paths: AppPaths) -> dict[str, Any]:
+    """仅读取本地持久化 config.json（叠加默认值），不应用临时环境变量覆盖。"""
     config = copy.deepcopy(DEFAULT_APP_CONFIG)
     if paths.config_file.is_file():
         try:
@@ -364,49 +388,19 @@ def load_app_config(paths: AppPaths) -> dict[str, Any]:
                 config = _deep_merge(config, stored)
         except (OSError, ValueError):
             pass
+    return config
 
-    # 环境变量优先级高于本地存储，便于 CI 或临时覆盖，不落盘回写
-    env_llm_key = (
-        os.environ.get("COMMONPLACE_LLM_API_KEY")
-        or os.environ.get("READING_SYNTHESIS_LLM_API_KEY")
-        or os.environ.get("OPENAI_API_KEY")
-    )
-    env_llm_base = (
-        os.environ.get("COMMONPLACE_LLM_BASE_URL")
-        or os.environ.get("READING_SYNTHESIS_LLM_BASE_URL")
-        or os.environ.get("OPENAI_BASE_URL")
-    )
-    env_llm_model = (
-        os.environ.get("COMMONPLACE_LLM_MODEL")
-        or os.environ.get("READING_SYNTHESIS_LLM_MODEL")
-    )
-    if env_llm_key and not config["llm"].get("api_key"):
-        config["llm"]["api_key"] = env_llm_key.strip()
-    if env_llm_base and config["llm"].get("base_url") == DEFAULT_APP_CONFIG["llm"]["base_url"]:
-        config["llm"]["base_url"] = env_llm_base.strip()
-    if env_llm_model and config["llm"].get("model") == DEFAULT_APP_CONFIG["llm"]["model"]:
-        config["llm"]["model"] = env_llm_model.strip()
 
-    env_weread = os.environ.get("WEREAD_API_KEY", "").strip()
-    if env_weread and not config["weread"].get("api_key"):
-        config["weread"]["api_key"] = env_weread
-
-    env_notion = os.environ.get("NOTION_API_KEY", "").strip()
-    if env_notion and not config["exporters"].get("notion_token"):
-        config["exporters"]["notion_token"] = env_notion
-
+def load_app_config(paths: AppPaths) -> dict[str, Any]:
+    config = load_stored_app_config(paths)
+    # 临时环境变量优先级始终高于本地持久化配置，仅在运行时生效，绝不写回 config.json
+    for (section, key), (_, value) in get_active_env_overrides().items():
+        config.setdefault(section, {})[key] = value
     return config
 
 
 def save_app_config(paths: AppPaths, patch: dict[str, Any]) -> dict[str, Any]:
-    current = copy.deepcopy(DEFAULT_APP_CONFIG)
-    if paths.config_file.is_file():
-        try:
-            stored = json.loads(paths.config_file.read_text(encoding="utf-8"))
-            if isinstance(stored, dict):
-                current = _deep_merge(current, stored)
-        except (OSError, ValueError):
-            pass
+    current = load_stored_app_config(paths)
     updated = _deep_merge(current, patch)
     _safe_write_json(paths.config_file, updated, private=True)
     return updated

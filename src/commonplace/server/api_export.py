@@ -37,6 +37,9 @@ class ExportRequest(BaseModel):
     include_canvas: bool = True
     vault_path_override: str = ""
     output_dir_override: str = ""
+    force_resend_uncertain: bool = False
+    skip_uncertain: bool = False
+    resend_uncertain: bool = False
 
 
 def _load_book_or_404(rt: AppRuntime, book_id: str) -> dict[str, Any]:
@@ -144,12 +147,17 @@ def api_export_execute(req: ExportRequest, rt: AppRuntime = Depends(get_runtime)
             book,
             token=str(exp_cfg.get("notion_token") or ""),
             database_id=str(exp_cfg.get("notion_books_db_id") or ""),
+            repo=rt.repo,
+            force_resend_uncertain=req.force_resend_uncertain,
         )
     elif target == "flomo":
         result = execute_flomo_export(
             book,
             webhook_url=str(exp_cfg.get("flomo_webhook_url") or ""),
             fallback_dir=out_dir / "flomo",
+            repo=rt.repo,
+            skip_uncertain=req.skip_uncertain,
+            resend_uncertain=req.resend_uncertain,
         )
     elif target == "evernote_enex":
         result = execute_enex_export(book, output_dir=out_dir / "enex")

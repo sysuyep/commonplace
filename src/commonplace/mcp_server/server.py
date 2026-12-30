@@ -9,8 +9,21 @@ from pathlib import Path
 from typing import Any
 
 from .. import __version__
-from ..config import get_app_paths, load_app_config, load_providers_config, resolve_notes_dir, restore_books
-from ..context import build_l1_context_pack, identify_ambiguous_highlights
+from ..config import (
+    add_ignored_book,
+    get_app_paths,
+    load_app_config,
+    load_providers_config,
+    resolve_notes_dir,
+    restore_books,
+)
+from ..context import (
+    align_book_evidence_with_ebook,
+    attach_context_snippet,
+    build_l1_context_pack,
+    identify_ambiguous_highlights,
+    record_paper_book_capture,
+)
 from ..demo import seed_demo_library
 from ..exporters import (
     execute_enex_export,
@@ -52,6 +65,19 @@ TOOLS_SPEC: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "remove_book",
+        "description": "可撤销地隐藏指定书目（加入忽略清单，不删除数据库记录与笔记原件），可通过 restore_book 随时恢复。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "book_id": {"type": "string", "description": "本地书库中的书籍 ID"},
+                "external_id": {"type": "string", "description": "可选：原平台书籍编号"},
+                "title": {"type": "string", "description": "可选：书名"},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "restore_book",
         "description": "根据书目编号、来源编号或书名恢复隐藏的书目，也可明确选择恢复全部。",
         "inputSchema": {
@@ -60,6 +86,47 @@ TOOLS_SPEC: list[dict[str, Any]] = [
                 "book_id": {"type": "string"}, "external_id": {"type": "string"},
                 "title": {"type": "string"}, "all": {"type": "boolean", "default": False},
             },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "align_book_fulltext",
+        "description": "使用用户本地自有电子书（EPUB/PDF/无加密 AZW3）对齐全书个人划线，返回完整匹配率、覆盖率与版本确认状态；匹配率低于 55% 自动拒绝，55%–85% 需显式传 confirmed=true 后才写入 L3 语境，重复执行幂等去重。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "book_id": {"type": "string", "description": "本地书库中的书籍 ID"},
+                "ebook_path": {"type": "string", "description": "本地电子书文件绝对路径"},
+                "before": {"type": "integer", "default": 2, "description": "每条划线前附带段落数"},
+                "after": {"type": "integer", "default": 3, "description": "每条划线后附带段落数"},
+                "max_attach": {"type": "integer", "description": "可选：写入语境的条数上限，省略时默认覆盖全部命中划线"},
+                "confirmed": {"type": "boolean", "default": False, "description": "当版本处于 55%–85% 部分匹配区间时，传 true 确认写入语境"},
+            },
+            "required": ["book_id", "ebook_path"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "patch_book_context",
+        "description": "为单条划线补充局部前后文（L2_snippet）或记录单条纸质书拍照/手工摘录语境（L4_photo_voice），只更新该条目的语境来源与覆盖状态，不篡改其余未匹配条目的依据有限状态。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "book_id": {"type": "string", "description": "本地书库中的书籍 ID"},
+                "evidence_id": {"type": "string", "description": "可选：关联的具体划线 ID"},
+                "snippet_text": {"type": "string", "description": "补充的前后文段落内容"},
+                "source_label": {"type": "string", "default": "", "description": "语境来源说明"},
+                "context_level": {
+                    "type": "string",
+                    "enum": ["L2_snippet", "L4_photo_voice"],
+                    "default": "L2_snippet",
+                },
+                "quote_text": {"type": "string", "default": "", "description": "可选：新增纸质书摘录原文（与 snippet_text 配合写入 L4）"},
+                "thought_text": {"type": "string", "default": "", "description": "可选：纸质书摘录对应的个人想法"},
+                "chapter_title": {"type": "string", "default": "纸质书摘录"},
+                "page_location": {"type": "string", "default": ""},
+            },
+            "required": ["book_id"],
             "additionalProperties": False,
         },
     },
@@ -209,6 +276,9 @@ TOOLS_SPEC: list[dict[str, Any]] = [
                 "preview_only": {"type": "boolean", "default": False},
                 "include_canvas": {"type": "boolean", "default": True},
                 "output_dir": {"type": "string", "default": ""},
+                "skip_uncertain": {"type": "boolean", "default": False, "description": "flomo 断点续传时跳过上次超时且人工已确认到达的卡片"},
+                "resend_uncertain": {"type": "boolean", "default": False, "description": "flomo 断点续传时重发上次超时且人工确认未送达的卡片"},
+                "force_resend_uncertain": {"type": "boolean", "default": False, "description": "Notion 远端核对不可用时强制重发不确定批次"},
             },
             "required": ["book_id", "target"],
         },
@@ -313,10 +383,129 @@ class ReadingSynthesisMCPServer:
         if name == "list_books":
             return {"ok": True, "books": self.repo.list_visible_books()}
 
+        if name == "remove_book":
+            book_id = str(args.get("book_id") or "").strip()
+            external_id = str(args.get("external_id") or "").strip()
+            title = str(args.get("title") or "").strip()
+            if not (book_id or external_id or title):
+                raise ValueError("请提供 book_id、external_id 或 title 中的至少一项。")
+            author = ""
+            if book_id:
+                book = self.repo.get_book(book_id)
+                if not book:
+                    raise ValueError(f"未找到书籍：{book_id}")
+                external_id = external_id or str(book.get("external_book_id") or "")
+                title = title or str(book.get("title_clean") or book.get("title") or "")
+                author = str(book.get("author") or "")
+            updated = add_ignored_book(
+                self.paths,
+                book_id=book_id,
+                external_id=external_id,
+                title=title,
+                author=author,
+                source_mode="library",
+            )
+            return {
+                "ok": True,
+                "removed": {
+                    "book_id": book_id,
+                    "external_id": external_id,
+                    "title": title,
+                    "deleted_from_db": False,
+                },
+                "ignored_books": updated,
+                "available_actions": ["restore_book", "list_books"],
+                "message": "已将该书移出可见列表并加入隐藏清单，原数据库记录与笔记文件保留，可随时调用 restore_book 恢复。",
+            }
+
         if name == "restore_book":
-            return restore_books(self.paths, book_id=str(args.get("book_id") or ""),
-                                 external_id=str(args.get("external_id") or ""),
-                                 title=str(args.get("title") or ""), restore_all=args.get("all") is True)
+            res = restore_books(self.paths, book_id=str(args.get("book_id") or ""),
+                                external_id=str(args.get("external_id") or ""),
+                                title=str(args.get("title") or ""), restore_all=args.get("all") is True)
+            return {**res, "available_actions": ["list_books", "prepare_book_context"]}
+
+        if name == "align_book_fulltext":
+            book_id = str(args["book_id"])
+            ebook_path = Path(str(args["ebook_path"]))
+            max_attach_raw = args.get("max_attach")
+            max_attach = int(max_attach_raw) if max_attach_raw is not None else None
+            res = align_book_evidence_with_ebook(
+                self.repo,
+                book_id=book_id,
+                ebook_path=ebook_path,
+                cache_root=self.paths.book_cache_dir,
+                before=int(args.get("before", 2)),
+                after=int(args.get("after", 3)),
+                max_attach=max_attach,
+                confirmed=bool(args.get("confirmed", False)),
+            )
+            actions = (
+                ["align_book_fulltext(confirmed=true)", "patch_book_context"]
+                if res.get("requires_confirmation")
+                else ["prepare_book_context", "patch_book_context", "save_book_synthesis"]
+            )
+            return {**res, "available_actions": actions}
+
+        if name == "patch_book_context":
+            book_id = str(args["book_id"])
+            book = self.repo.get_book(book_id)
+            if not book:
+                raise ValueError(f"未找到书籍：{book_id}")
+            evidence_id = str(args.get("evidence_id") or "").strip() or None
+            snippet_text = str(args.get("snippet_text") or "").strip()
+            quote_text = str(args.get("quote_text") or "").strip()
+            thought_text = str(args.get("thought_text") or "").strip()
+            level = str(args.get("context_level") or "L2_snippet")
+            source_label = str(args.get("source_label") or "").strip()
+
+            if quote_text and not evidence_id:
+                cap = record_paper_book_capture(
+                    self.repo,
+                    book_id=book_id,
+                    quote_text=quote_text,
+                    thought_text=thought_text,
+                    chapter_title=str(args.get("chapter_title") or "纸质书摘录"),
+                    page_location=str(args.get("page_location") or ""),
+                    surrounding_context=snippet_text,
+                )
+                evidence_id = cap.get("evidence_id")
+                block = cap.get("context_block")
+            else:
+                if not snippet_text:
+                    raise ValueError("补充语境内容 snippet_text 不能为空。")
+                if evidence_id and not any(ev["id"] == evidence_id for ev in (book.get("evidence") or [])):
+                    raise ValueError(f"书籍中未找到指定划线：{evidence_id}")
+                if level == "L4_photo_voice":
+                    block = self.repo.add_context_block(
+                        book_id=book_id,
+                        evidence_id=evidence_id,
+                        context_level="L4_photo_voice",
+                        source_label=source_label or "手工补录纸书语境",
+                        content_text=snippet_text,
+                    )
+                else:
+                    block = attach_context_snippet(
+                        self.repo,
+                        book_id=book_id,
+                        evidence_id=evidence_id,
+                        snippet_text=snippet_text,
+                        source_label=source_label or "用户阅读器局部补段",
+                    )
+
+            updated = self.repo.get_book(book_id) or book
+            ev_item = (
+                next((ev for ev in (updated.get("evidence") or []) if ev["id"] == evidence_id), None)
+                if evidence_id
+                else None
+            )
+            return {
+                "ok": True,
+                "book_id": book_id,
+                "context_block": block,
+                "evidence_item": ev_item,
+                "context_coverage": updated.get("context_coverage") or {},
+                "available_actions": ["prepare_book_context", "align_book_fulltext", "save_book_synthesis"],
+            }
 
         if name == "import_reading_notes":
             if args.get("apple_books"):
@@ -378,6 +567,11 @@ class ReadingSynthesisMCPServer:
                     "chapter_title": ev["chapter_title"],
                     "quote_text": ev["quote_text"],
                     "thought_text": ev["thought_text"],
+                    "has_context": bool(ev.get("has_context")),
+                    "context_status": str(ev.get("context_status") or "limited_evidence"),
+                    "context_sources": list(ev.get("context_sources") or []),
+                    "limited_evidence": bool(ev.get("limited_evidence", True)),
+                    "basis_note": str(ev.get("basis_note") or ""),
                 }
                 for ev in (book.get("evidence") or [])
             ]
@@ -387,6 +581,7 @@ class ReadingSynthesisMCPServer:
                 "title": book["title"],
                 "author": book["author"],
                 "context_level": book["context_level"],
+                "context_coverage": book.get("context_coverage") or l1_pack.get("context_coverage") or {},
                 "themes": book.get("themes") or [],
                 "research_markdown": book.get("research_markdown") or "",
                 "chapters": [ch.get("title") or "" for ch in (book.get("chapters") or [])],
@@ -395,6 +590,7 @@ class ReadingSynthesisMCPServer:
                 "context_blocks": book.get("context_blocks") or [],
                 "evidence_count": len(all_evidence),
                 "evidence": all_evidence,
+                "available_actions": ["align_book_fulltext", "patch_book_context", "save_book_synthesis"],
             }
 
         if name == "save_book_synthesis":
@@ -565,12 +761,17 @@ class ReadingSynthesisMCPServer:
                     book,
                     token=str(cfg.get("notion_token") or ""),
                     database_id=str(cfg.get("notion_books_db_id") or ""),
+                    repo=self.repo,
+                    force_resend_uncertain=bool(args.get("force_resend_uncertain", False)),
                 )
             elif target == "flomo":
                 res = execute_flomo_export(
                     book,
                     webhook_url=str(cfg.get("flomo_webhook_url") or ""),
                     fallback_dir=out_dir / "flomo",
+                    repo=self.repo,
+                    skip_uncertain=bool(args.get("skip_uncertain", False)),
+                    resend_uncertain=bool(args.get("resend_uncertain", False)),
                 )
             elif target == "evernote_enex":
                 res = execute_enex_export(book, output_dir=out_dir / "enex")

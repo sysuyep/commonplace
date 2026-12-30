@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from ..models import ExportPreview, ExportResult
-from .base import CONTEXT_LEVEL_LABELS, safe_filename
+from .base import CONTEXT_LEVEL_LABELS, extract_research_markdown, safe_filename
 
 
 def _style_document(doc: Any, *, pt_cls: Any, rgb_cls: Any) -> None:
@@ -73,6 +73,12 @@ def export_book_to_docx(book: dict[str, Any], *, output_dir: Path) -> ExportResu
                 t_run = t_para.add_run(f"仍需保持的边界：{thread['open_tension']}")
                 t_run.font.color.rgb = RGBColor(0x8C, 0x4A, 0x32)
 
+    research_md = extract_research_markdown(book)
+    if research_md:
+        doc.add_heading("延展研究", level=1)
+        for para in [p.strip() for p in research_md.split("\n\n") if p.strip()]:
+            doc.add_paragraph(para)
+
     if book.get("conclusion_markdown"):
         doc.add_heading("当前综合", level=1)
         for para in [p.strip() for p in str(book["conclusion_markdown"]).split("\n\n") if p.strip()]:
@@ -101,10 +107,12 @@ def export_book_to_docx(book: dict[str, Any], *, output_dir: Path) -> ExportResu
 
 
 def preview_docx_export(book: dict[str, Any]) -> ExportPreview:
+    has_research = bool(extract_research_markdown(book))
+    research_label = "、延展研究" if has_research else ""
     return ExportPreview(
         target="docx",
         title=f"Word 文档导出预览：《{book['title']}》",
-        summary=f"包含全书回顾、{len(book.get('threads') or [])} 条思考主线与原文索引，采用宋体衬线正文排版",
+        summary=f"包含全书回顾、{len(book.get('threads') or [])} 条思考主线{research_label}与原文索引，采用宋体衬线正文排版",
         files=[
             {
                 "path": f"{safe_filename(book['title'])}-深度阅读笔记.docx",

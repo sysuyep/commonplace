@@ -10,6 +10,8 @@ from pydantic import BaseModel
 from .. import __version__
 from ..config import (
     clear_ignored_books,
+    get_active_env_overrides,
+    mask_secret,
     resolve_notes_dir,
     sanitize_config_for_ui,
     save_app_config,
@@ -38,7 +40,8 @@ class ProvidersUpdateRequest(BaseModel):
 
 
 def _strip_masked_secrets(patch: dict[str, Any]) -> dict[str, Any]:
-    """若前端回传的是脱敏星号字符串，则不覆盖本机真实密钥。"""
+    """若前端回传的是脱敏星号字符串或当前环境变量覆盖值，则不覆盖本机持久配置。"""
+    active_env = get_active_env_overrides()
     cleaned: dict[str, Any] = {}
     for section, value in patch.items():
         if not isinstance(value, dict):
@@ -50,6 +53,11 @@ def _strip_masked_secrets(patch: dict[str, Any]) -> dict[str, Any]:
                 continue
             if isinstance(v, str) and "****" in v and k in {"api_key", "notion_token", "flomo_webhook_url"}:
                 continue
+            env_hit = active_env.get((section, k))
+            if env_hit is not None and isinstance(v, str):
+                _, env_val = env_hit
+                if v.strip() in {env_val, mask_secret(env_val)}:
+                    continue
             sec_copy[k] = v
         cleaned[section] = sec_copy
     return cleaned
@@ -78,9 +86,11 @@ def api_health(rt: AppRuntime = Depends(get_runtime)) -> dict[str, Any]:
 def api_get_settings(rt: AppRuntime = Depends(get_runtime)) -> dict[str, Any]:
     cfg = rt.config()
     notes_res = resolve_notes_dir(cfg)
+    active_env = get_active_env_overrides()
     return {
         "settings": sanitize_config_for_ui(cfg),
         "notes_dir_info": notes_res.to_dict(),
+        "env_overrides": [f"{sec}.{key}" for sec, key in active_env],
         "home_dir": str(rt.paths.home),
         "demo_mode": rt.demo_mode,
     }
@@ -102,12 +112,15 @@ def api_update_settings(req: SettingsUpdateRequest, rt: AppRuntime = Depends(get
             exp_patch.setdefault("obsidian_vault", val)
             if val:
                 exp_patch.setdefault("obsidian_folder", "")
-    updated = save_app_config(rt.paths, cleaned)
-    notes_res = resolve_notes_dir(updated, previous_dir=prev_res.notes_dir)
+    save_app_config(rt.paths, cleaned)
+    effective_cfg = rt.config()
+    notes_res = resolve_notes_dir(effective_cfg, previous_dir=prev_res.notes_dir)
+    active_env = get_active_env_overrides()
     return {
         "ok": True,
-        "settings": sanitize_config_for_ui(updated),
+        "settings": sanitize_config_for_ui(effective_cfg),
         "notes_dir_info": notes_res.to_dict(),
+        "env_overrides": [f"{sec}.{key}" for sec, key in active_env],
     }
 
 

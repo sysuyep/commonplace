@@ -17,6 +17,14 @@ CREATE TABLE IF NOT EXISTS weread_review_checkpoints (
     checkpoint_json TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS export_checkpoints (
+    scope_key TEXT PRIMARY KEY,
+    target TEXT NOT NULL,
+    book_id TEXT NOT NULL DEFAULT '',
+    checkpoint_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS books (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,

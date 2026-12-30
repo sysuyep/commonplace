@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
+import socket
 from collections import defaultdict
+from pathlib import Path
 from typing import Any
+from urllib.error import URLError
 
 SYNTHESIS_START = "<!-- commonplace:start -->"
 SYNTHESIS_END = "<!-- commonplace:end -->"
@@ -22,6 +26,75 @@ CONTEXT_LEVEL_LABELS = {
     "L3": "L3 自有/公版全文对齐语境",
     "L4": "L4 纸质书拍照与语音语境",
 }
+
+
+def extract_research_markdown(book: dict[str, Any]) -> str:
+    """统一读取书籍的延展研究正文，无内容时返回空串。"""
+    return str(
+        book.get("research_markdown")
+        or (book.get("metadata") or {}).get("research_markdown")
+        or ""
+    ).strip()
+
+
+def is_timeout_or_ambiguous_error(exc: BaseException) -> bool:
+    """判断异常是否属于超时或送达结果未知的传输异常，避免静默重发造成重复写入。"""
+    if isinstance(exc, (TimeoutError, socket.timeout)):
+        return True
+    if isinstance(exc, URLError) and isinstance(getattr(exc, "reason", None), (TimeoutError, socket.timeout)):
+        return True
+    cls_name = type(exc).__name__.lower()
+    if "timeout" in cls_name or "readerror" in cls_name or "remoteprotocolerror" in cls_name:
+        return True
+    msg = str(exc).lower()
+    return any(tok in msg for tok in ("timed out", "timeout", "超时", "connection reset", "eof occurred"))
+
+
+def _checkpoint_file_path(checkpoint_dir: Path, scope_key: str) -> Path:
+    digest = hashlib.sha256(scope_key.encode("utf-8")).hexdigest()[:24]
+    return checkpoint_dir / f"ckpt-{digest}.json"
+
+
+def load_export_checkpoint(
+    scope_key: str,
+    *,
+    repo: Any = None,
+    checkpoint_dir: Path | None = None,
+) -> dict[str, Any] | None:
+    if repo is not None and hasattr(repo, "get_export_checkpoint"):
+        return repo.get_export_checkpoint(scope_key)
+    if checkpoint_dir is not None:
+        fp = _checkpoint_file_path(checkpoint_dir, scope_key)
+        if fp.is_file():
+            try:
+                data = json.loads(fp.read_text(encoding="utf-8"))
+                return data if isinstance(data, dict) else None
+            except (OSError, ValueError):
+                return None
+    return None
+
+
+def save_export_checkpoint(
+    scope_key: str,
+    *,
+    target: str,
+    book_id: str,
+    checkpoint: dict[str, Any] | None,
+    repo: Any = None,
+    checkpoint_dir: Path | None = None,
+) -> None:
+    if repo is not None and hasattr(repo, "save_export_checkpoint"):
+        repo.save_export_checkpoint(scope_key, target=target, book_id=book_id, checkpoint=checkpoint)
+        return
+    if checkpoint_dir is not None:
+        fp = _checkpoint_file_path(checkpoint_dir, scope_key)
+        if checkpoint is None:
+            fp.unlink(missing_ok=True)
+            return
+        checkpoint_dir.mkdir(parents=True, exist_ok=True)
+        tmp = fp.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(checkpoint, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(fp)
 
 
 def safe_filename(name: str, fallback: str = "未命名笔记") -> str:

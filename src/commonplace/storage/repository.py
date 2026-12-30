@@ -111,6 +111,130 @@ def normalize_themes(raw: Any) -> list[str]:
     return cleaned
 
 
+def summarize_book_context_coverage(
+    evidence: list[dict[str, Any]],
+    context_blocks: list[dict[str, Any]],
+    *,
+    metadata: dict[str, Any] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """按条目计算语境覆盖状态并汇总书级覆盖统计，避免将单条补录或部分对齐夸大为全书已对齐。"""
+    blocks_by_ev: dict[str, list[dict[str, Any]]] = {}
+    book_level_count = 0
+    for block in context_blocks:
+        eid = str(block.get("evidence_id") or "").strip()
+        if eid:
+            blocks_by_ev.setdefault(eid, []).append(block)
+        else:
+            book_level_count += 1
+
+    enriched: list[dict[str, Any]] = []
+    covered_count = 0
+    fulltext_count = 0
+    snippet_count = 0
+    paper_count = 0
+
+    for item in evidence:
+        ev = dict(item)
+        linked = blocks_by_ev.get(str(ev.get("id") or ""), [])
+        levels = sorted({str(b.get("context_level") or "") for b in linked if b.get("context_level")})
+        sources = list(
+            dict.fromkeys(
+                str(b.get("source_label") or "").strip()
+                for b in linked
+                if str(b.get("source_label") or "").strip()
+            )
+        )
+        has_context = bool(linked)
+        if "L3_fulltext" in levels:
+            ctx_status = "fulltext_aligned"
+            basis_note = "已对齐本地电子书原文前后文"
+            fulltext_count += 1
+        elif "L4_photo_voice" in levels:
+            ctx_status = "paper_captured"
+            basis_note = "已补充纸质书拍照或手工摘录前后文"
+            paper_count += 1
+        elif "L2_snippet" in levels:
+            ctx_status = "snippet_patched"
+            basis_note = "已补充局部前后文片段"
+            snippet_count += 1
+        elif "L1_public" in levels:
+            ctx_status = "public_context"
+            basis_note = "仅有公开书目辅助信息，缺少原文前后文"
+        else:
+            ctx_status = "limited_evidence"
+            basis_note = "缺少原文前后文，当前仅依据划线本身（依据有限）"
+
+        if has_context:
+            covered_count += 1
+
+        ev["has_context"] = has_context
+        ev["context_levels"] = levels
+        ev["context_sources"] = sources
+        ev["context_status"] = ctx_status
+        ev["limited_evidence"] = not has_context
+        ev["basis_note"] = basis_note
+        enriched.append(ev)
+
+    total = len(enriched)
+    uncovered = total - covered_count
+    coverage_rate = round(covered_count / total, 4) if total else 0.0
+    fulltext_rate = round(fulltext_count / total, 4) if total else 0.0
+    meta = metadata or {}
+    edition_status = str(
+        meta.get("edition_status") or ("confirmed" if fulltext_count > 0 else "no_fulltext")
+    )
+
+    if total == 0:
+        coverage_status = "empty"
+        summary_text = "当前尚无个人划线记录。"
+    elif fulltext_count == total:
+        coverage_status = "full"
+        summary_text = f"全部 {total} 条个人划线均已完成全文语境对齐。"
+    elif covered_count == total:
+        coverage_status = "full"
+        summary_text = (
+            f"全部 {total} 条个人划线均有语境支撑（其中全文对齐 {fulltext_count} 条，"
+            f"局部或纸书补录 {snippet_count + paper_count} 条）。"
+        )
+    elif fulltext_count > 0:
+        coverage_status = "partial"
+        summary_text = (
+            f"已完成部分全文语境对齐（{covered_count}/{total} 条有语境支撑，其中全文对齐 {fulltext_count} 条；"
+            f"其余 {uncovered} 条缺少原文前后文，依据有限）。"
+        )
+    elif covered_count > 0:
+        coverage_status = "partial"
+        summary_text = (
+            f"已有 {covered_count}/{total} 条个人划线补充了局部或纸书语境，尚未完成全书全文对齐；"
+            f"其余 {uncovered} 条缺少原文前后文，依据有限。"
+        )
+    elif book_level_count > 0:
+        coverage_status = "partial"
+        summary_text = (
+            f"已有 {book_level_count} 条书级补充语境，尚无逐条划线全文对齐（{total} 条划线缺少对应前后文，依据有限）。"
+        )
+    else:
+        coverage_status = "none"
+        summary_text = f"仅依据书目目录、个人划线与公开信息（{total} 条划线均缺少原文前后文，依据有限）。"
+
+    summary = {
+        "total_evidence": total,
+        "covered_count": covered_count,
+        "fulltext_covered_count": fulltext_count,
+        "snippet_covered_count": snippet_count,
+        "paper_covered_count": paper_count,
+        "book_level_context_count": book_level_count,
+        "uncovered_count": uncovered,
+        "coverage_rate": coverage_rate,
+        "fulltext_coverage_rate": fulltext_rate,
+        "coverage_status": coverage_status,
+        "has_fulltext": fulltext_count > 0,
+        "edition_status": edition_status,
+        "summary_text": summary_text,
+    }
+    return enriched, summary
+
+
 class LibraryRepository:
     """面向业务模块的持久化仓库。"""
 
@@ -160,6 +284,34 @@ class LibraryRepository:
             else:
                 conn.execute("INSERT OR REPLACE INTO weread_review_checkpoints VALUES (?, ?)",
                              (external_id, json.dumps(checkpoint, ensure_ascii=False)))
+
+    def get_export_checkpoint(self, scope_key: str) -> dict[str, Any] | None:
+        with self.db.transaction() as conn:
+            row = conn.execute(
+                "SELECT checkpoint_json FROM export_checkpoints WHERE scope_key = ?",
+                (scope_key,),
+            ).fetchone()
+        return _json_loads(row[0], None) if row else None
+
+    def save_export_checkpoint(
+        self,
+        scope_key: str,
+        *,
+        target: str,
+        book_id: str,
+        checkpoint: dict[str, Any] | None,
+    ) -> None:
+        with self.db.transaction() as conn:
+            if checkpoint is None:
+                conn.execute("DELETE FROM export_checkpoints WHERE scope_key = ?", (scope_key,))
+            else:
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO export_checkpoints (scope_key, target, book_id, checkpoint_json, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (scope_key, target, book_id, json.dumps(checkpoint, ensure_ascii=False), utc_now_iso()),
+                )
 
     def list_visible_books(self) -> list[dict[str, Any]]:
         ignored = get_ignored_books(paths_for_home(self.db.db_path.parent))
@@ -228,13 +380,19 @@ class LibraryRepository:
                     (book_id,),
                 ).fetchall()
             ]
+        enriched_evidence, context_coverage = summarize_book_context_coverage(
+            evidence,
+            contexts,
+            metadata=meta,
+        )
         book["chapters"] = chapters
-        book["evidence"] = evidence
+        book["evidence"] = enriched_evidence
         book["crowd_evidence"] = crowd_evidence
         book["context_blocks"] = contexts
+        book["context_coverage"] = context_coverage
         book["threads"] = threads
         book["sparks"] = sparks
-        book["evidence_count"] = len(evidence)
+        book["evidence_count"] = len(enriched_evidence)
         book["crowd_count"] = len(crowd_evidence)
         book["thread_count"] = len(threads)
         return book
@@ -797,28 +955,89 @@ class LibraryRepository:
         source_url: str = "",
         match_score: float = 1.0,
     ) -> dict[str, Any]:
-        ctx_id = new_id("ctx")
         now = utc_now_iso()
+        clean_ev_id = str(evidence_id).strip() if evidence_id else None
+        clean_content = str(content_text or "")
+        clean_label = str(source_label or "")
+        clean_url = str(source_url or "")
+        score_val = float(match_score)
+        action = "created"
+
         with self.db.transaction() as conn:
-            conn.execute(
-                """
-                INSERT INTO context_blocks (
-                    id, book_id, evidence_id, context_level, source_label,
-                    source_url, content_text, match_score, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    ctx_id,
-                    book_id,
-                    evidence_id,
-                    context_level,
-                    source_label,
-                    source_url,
-                    content_text,
-                    float(match_score),
-                    now,
-                ),
-            )
+            existing_row = None
+            if clean_ev_id and context_level == "L3_fulltext":
+                rows = conn.execute(
+                    """
+                    SELECT * FROM context_blocks
+                    WHERE book_id = ? AND evidence_id = ? AND context_level = 'L3_fulltext'
+                    ORDER BY created_at DESC, id ASC
+                    """,
+                    (book_id, clean_ev_id),
+                ).fetchall()
+                if rows:
+                    existing_row = dict(rows[0])
+                    if len(rows) > 1:
+                        dup_ids = [r["id"] for r in rows[1:]]
+                        placeholders = ",".join("?" for _ in dup_ids)
+                        conn.execute(f"DELETE FROM context_blocks WHERE id IN ({placeholders})", dup_ids)
+            else:
+                row = conn.execute(
+                    """
+                    SELECT * FROM context_blocks
+                    WHERE book_id = ? AND COALESCE(evidence_id, '') = COALESCE(?, '')
+                      AND context_level = ? AND content_text = ?
+                    ORDER BY created_at DESC LIMIT 1
+                    """,
+                    (book_id, clean_ev_id, context_level, clean_content),
+                ).fetchone()
+                if row:
+                    existing_row = dict(row)
+
+            if existing_row is not None:
+                ctx_id = str(existing_row["id"])
+                same_payload = (
+                    str(existing_row.get("content_text") or "") == clean_content
+                    and str(existing_row.get("source_label") or "") == clean_label
+                    and str(existing_row.get("source_url") or "") == clean_url
+                    and abs(float(existing_row.get("match_score") or 0.0) - score_val) < 1e-6
+                )
+                if same_payload:
+                    action = "unchanged"
+                    created_at = str(existing_row.get("created_at") or now)
+                else:
+                    action = "updated"
+                    created_at = now
+                    conn.execute(
+                        """
+                        UPDATE context_blocks
+                        SET source_label = ?, source_url = ?, content_text = ?, match_score = ?, created_at = ?
+                        WHERE id = ?
+                        """,
+                        (clean_label, clean_url, clean_content, score_val, now, ctx_id),
+                    )
+            else:
+                ctx_id = new_id("ctx")
+                created_at = now
+                conn.execute(
+                    """
+                    INSERT INTO context_blocks (
+                        id, book_id, evidence_id, context_level, source_label,
+                        source_url, content_text, match_score, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        ctx_id,
+                        book_id,
+                        clean_ev_id,
+                        context_level,
+                        clean_label,
+                        clean_url,
+                        clean_content,
+                        score_val,
+                        now,
+                    ),
+                )
+
             # 升级书籍的语境等级标记（L4 > L3 > L2 > L1）
             level_rank = {"L1": 1, "L2": 2, "L3": 3, "L4": 4}
             short_level = context_level.split("_", 1)[0]
@@ -833,13 +1052,14 @@ class LibraryRepository:
         return {
             "id": ctx_id,
             "book_id": book_id,
-            "evidence_id": evidence_id,
+            "evidence_id": clean_ev_id,
             "context_level": context_level,
-            "source_label": source_label,
-            "source_url": source_url,
-            "content_text": content_text,
-            "match_score": match_score,
-            "created_at": now,
+            "source_label": clean_label,
+            "source_url": clean_url,
+            "content_text": clean_content,
+            "match_score": score_val,
+            "created_at": created_at,
+            "action": action,
         }
 
     def list_context_blocks(self, book_id: str) -> list[dict[str, Any]]:

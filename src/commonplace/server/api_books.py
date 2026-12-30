@@ -60,6 +60,8 @@ class IngestLocalEbookRequest(BaseModel):
     ebook_path: str = Field(..., min_length=1)
     before: int = 2
     after: int = 3
+    max_attach: int | None = None
+    confirmed: bool = False
 
 
 class SparkCreateRequest(BaseModel):
@@ -312,6 +314,8 @@ def ingest_local_for_book(
             cache_root=rt.paths.book_cache_dir,
             before=req.before,
             after=req.after,
+            max_attach=req.max_attach,
+            confirmed=req.confirmed,
         )
         return result
     except Exception as exc:

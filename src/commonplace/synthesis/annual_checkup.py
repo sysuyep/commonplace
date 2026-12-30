@@ -201,51 +201,79 @@ def _build_local_checkup_report(
             }
         )
 
-    # 4. 思维偏好与回音室诊断
+    # 4. 通用阅读检视提示（本地回退模式未进行全文语义倾向分类，严禁伪装为个性化诊断结论）
     top_words = {term for term, _ in term_freq.most_common(25)}
+    generic_spot_basis = (
+        "通用阅读检视提示（当前未配置大模型，未对个人批注做语义倾向分类，请结合实际记录自行核对）"
+    )
     blind_spots = [
         {
-            "assumption": "偏好结构性原理与宏大框架，较少保留一线反常样本",
-            "diagnosis": f"在已分析的 {total_ev} 条记录中，理论性、原则性摘录占比明显高于失败案例与田野实证，容易形成自洽但偏抽象的判断闭环。",
+            "assumption": "通用检视项一：核对抽象原则摘录与一线案例样本的比例",
+            "diagnosis": f"当前周期汇总了 {total_ev} 条记录，建议自行回看摘录中一般性原则与具体反常案例的分布，避免只留存结论而忽略成立条件。",
+            "is_generic_fallback": True,
+            "basis_note": generic_spot_basis,
         },
         {
-            "assumption": "高频反复划线强化已有共识，主动记录反驳批注的比例偏低",
-            "diagnosis": "建议在后续阅读中刻意为每本书至少写下 2 条“我不认同作者此处判断”的批注，防止阅读沦为已有立场的回音室。",
+            "assumption": "通用检视项二：核对赞同性划线与反驳性批注的平衡",
+            "diagnosis": "建议在后续阅读中主动为每本书记录至少 2 条保留意见或质疑前提，帮助区分认同作者观点与经过独立检验的判断。",
+            "is_generic_fallback": True,
+            "basis_note": generic_spot_basis,
         },
         {
-            "assumption": "关注效率、秩序与自由原则，对尾部风险与历史制度转折着墨较少",
-            "diagnosis": "补充跨学科反方著作与实证经济史，有助于把“应然原则”放回复杂现实条件中反复压力测试。",
+            "assumption": "通用检视项三：核对跨学科对照与反方视角的覆盖面",
+            "diagnosis": "在既有关注主题之外补充不同方法论或历史实证材料，有助于检验熟悉框架在陌生情境中的适用边界。",
+            "is_generic_fallback": True,
+            "basis_note": generic_spot_basis,
         },
     ]
 
-    # 5. 按高频词汇匹配 3–4 本最具针对性的新年反向书单
-    scored_recs = []
+    # 5. 从预设候选书池按高频词匹配 3–4 本通用候选建议（明确标注通用候选依据）
+    scored_recs: list[tuple[int, list[str], dict[str, Any]]] = []
     for item in DEFAULT_ANTI_ECHO_POOL:
         if any(item["title"] in existing for existing in book_titles):
             continue
-        overlap = len(top_words & item["focus_terms"])
-        scored_recs.append((overlap, item))
-    scored_recs.sort(key=lambda pair: pair[0], reverse=True)
-    anti_echo = [
-        {
-            "title": rec["title"],
-            "author": rec["author"],
-            "why_recommended": rec["why_recommended"],
-            "challenges_assumption": rec["challenges_assumption"],
-        }
-        for _, rec in scored_recs[:4]
-    ]
+        matched = sorted(top_words & item["focus_terms"])
+        scored_recs.append((len(matched), matched, item))
+    scored_recs.sort(key=lambda trio: trio[0], reverse=True)
+    anti_echo: list[dict[str, Any]] = []
+    for overlap, matched, rec in scored_recs[:4]:
+        if overlap > 0:
+            rec_basis = (
+                f"通用候选建议（当前未配置大模型，仅依据高频词「{'、'.join(matched[:4])}」"
+                "从预设候选书池匹配，非个性化语义诊断结论）"
+            )
+        else:
+            rec_basis = (
+                "通用候选建议（当前未配置大模型，且与本期书库高频词无直接重合，仅作为预设书池通用延伸参考）"
+            )
+        anti_echo.append(
+            {
+                "title": rec["title"],
+                "author": rec["author"],
+                "why_recommended": rec["why_recommended"],
+                "challenges_assumption": rec["challenges_assumption"],
+                "is_generic_fallback": True,
+                "matched_terms": matched,
+                "basis_note": rec_basis,
+            }
+        )
 
+    fallback_basis_note = (
+        "当前未配置大模型，本报告仅基于本地书目词频、章节结构与预设候选书池生成；"
+        "检视提示与反向书单均属于通用候选建议，不构成针对个人观点的个性化诊断结论。"
+        "配置大模型后可生成基于全文批注的个性化年度回顾。"
+    )
     executive_summary = (
         f"本周期共纳入 {len(books)} 本书目、{total_ev} 条个人划线与思考记录。"
-        f"整体阅读呈现明显的“跨文本问题牵引”特征：你的注意力持续围绕「{'、'.join(t['title'] for t in core_themes[:3]) or '核心机制'}」展开，"
-        "并在不同书目之间逐渐建立起从单一效率视角向制度边界与个体自主权衡的立体坐标系。\n\n"
-        "与此同时，书库内部已经出现数处高价值的观点张力，且存在理论原则偏多、反方实证偏少的结构性偏向。"
-        "下方报告整理了你的核心母题、时间轴认知演变、可一键发起圆桌辩论的书库冲突，以及专门针对盲区设计的新年反向书单。"
+        f"从本地词频与跨书重合度来看，高频焦点集中在「{'、'.join(t['title'] for t in core_themes[:3]) or '书目基础摘录'}」等方向。\n\n"
+        f"{fallback_basis_note}"
     )
 
     return {
         "executive_summary": executive_summary,
+        "is_generic_fallback": True,
+        "analysis_basis": "local_rule_fallback",
+        "basis_note": fallback_basis_note,
         "core_themes": core_themes,
         "cognitive_shifts": cognitive_shifts,
         "internal_conflicts": internal_conflicts,
@@ -356,8 +384,24 @@ def generate_annual_checkup(
                 max_tokens=3200,
             )
             if parsed.get("executive_summary") and parsed.get("core_themes"):
+                llm_anti = [
+                    {
+                        **item,
+                        "is_generic_fallback": bool(item.get("is_generic_fallback", False)),
+                        "basis_note": str(
+                            item.get("basis_note")
+                            or "基于当前周期书库记录由大模型生成的个性化建议，具体书目请结合自身需求甄选。"
+                        ),
+                    }
+                    for item in (parsed.get("anti_echo_reading_list") or [])
+                    if isinstance(item, dict)
+                ]
                 report = {
                     **parsed,
+                    "is_generic_fallback": False,
+                    "analysis_basis": "llm_personalized",
+                    "basis_note": "基于当前周期书库记录由大模型生成的个性化分析，具体判断仍请结合原书语境核对。",
+                    "anti_echo_reading_list": llm_anti,
                     "quarter_stats": quarter_stats,
                     "platform_stats": dict(platform_counter),
                 }
