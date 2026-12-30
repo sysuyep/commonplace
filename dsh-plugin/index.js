@@ -16,6 +16,8 @@ const BASE = '/api/reading-gallery';
 const MAX_BUFFER = 32 * 1024 * 1024;
 const MAX_BODY_BYTES = 1 * 1024 * 1024;
 const VAULT_WATCH_SUBDIRS = ['', '主题阅读', '主题对读', '对比视角', '跨书专题', '核心专题', '专题', '核心问题'];
+const VAULT_COVER_SUBDIRS = ['', 'covers', 'assets', 'images', 'attachments', '封面', '附件'];
+const COVER_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif']);
 
 /**
  * DeepSeek Harness 0.2.2+ 书斋阅读看板后端插件入口：
@@ -199,6 +201,83 @@ async function statSignature(filePath) {
   }
 }
 
+async function scanCoverDirSignature(dirPath, { maxDepth = 2, skipGeneratedCache = false } = {}) {
+  let rootStat;
+  try {
+    rootStat = await fs.stat(dirPath, { bigint: true });
+    if (!rootStat.isDirectory()) return 'missing';
+  } catch {
+    return 'missing';
+  }
+
+  let fileCount = 0;
+  let latestMtime = 0n;
+  let totalSize = 0n;
+  const sigs = [];
+
+  async function walk(curDir, relPrefix, depth) {
+    let entries;
+    try {
+      entries = await fs.readdir(curDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue;
+      const fullPath = path.join(curDir, entry.name);
+      const relName = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        if (depth < maxDepth) {
+          await walk(fullPath, relName, depth + 1);
+        }
+        continue;
+      }
+      if (!entry.isFile() && !entry.isSymbolicLink()) continue;
+      const ext = path.extname(entry.name).toLowerCase();
+      if (!COVER_IMAGE_EXTS.has(ext)) continue;
+      if (skipGeneratedCache && (entry.name.startsWith('wm_') || entry.name.startsWith('pal_'))) {
+        continue;
+      }
+      try {
+        const st = await fs.stat(fullPath, { bigint: true });
+        if (!st.isFile()) continue;
+        fileCount += 1;
+        if (st.mtimeNs > latestMtime) latestMtime = st.mtimeNs;
+        totalSize += st.size;
+        sigs.push(`${relName}:${st.mtimeNs}:${st.size}`);
+      } catch {
+        // 忽略并发移除的临时文件
+      }
+    }
+  }
+
+  await walk(dirPath, '', 0);
+  sigs.sort();
+  return `${rootStat.mtimeNs}:${fileCount}:${latestMtime}:${totalSize}:${sigs.join('|')}`;
+}
+
+async function extractFrontmatterCoverPath(mdPath) {
+  let fh;
+  try {
+    fh = await fs.open(mdPath, 'r');
+    const buf = Buffer.alloc(2048);
+    const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
+    const head = buf.subarray(0, bytesRead).toString('utf8');
+    const fm = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(head);
+    if (!fm) return '';
+    const m = /^cover:\s*(.+)$/m.exec(fm[1]);
+    if (!m) return '';
+    const raw = m[1].trim().replace(/^(['"])(.*)\1$/, '$2').trim();
+    if (!raw || /^https?:\/\//i.test(raw) || raw.startsWith('data:')) return '';
+    const expanded = expandHomePath(raw);
+    return path.isAbsolute(expanded) ? path.resolve(expanded) : path.resolve(path.dirname(mdPath), expanded);
+  } catch {
+    return '';
+  } finally {
+    if (fh) await fh.close().catch(() => {});
+  }
+}
+
 export async function computeSourceStamp(homeOverride = '') {
   const homeDir = resolveHomeDir(homeOverride);
   const configPath = path.join(homeDir, 'config.json');
@@ -207,14 +286,27 @@ export async function computeSourceStamp(homeOverride = '') {
   const demoConfigPath = path.join(homeDir, 'demo', 'config.json');
   const demoDbPath = path.join(homeDir, 'demo', 'library.db');
   const demoWalPath = path.join(homeDir, 'demo', 'library.db-wal');
+  const homeCacheCoversDir = path.join(homeDir, 'cache', 'covers');
+  const homeCoversDir = path.join(homeDir, 'covers');
 
-  const [configSig, dbSig, walSig, demoCfgSig, demoDbSig, demoWalSig] = await Promise.all([
+  const [
+    configSig,
+    dbSig,
+    walSig,
+    demoCfgSig,
+    demoDbSig,
+    demoWalSig,
+    homeCacheCoversSig,
+    homeCoversSig,
+  ] = await Promise.all([
     statSignature(configPath),
     statSignature(dbPath),
     statSignature(walPath),
     statSignature(demoConfigPath),
     statSignature(demoDbPath),
     statSignature(demoWalPath),
+    scanCoverDirSignature(homeCacheCoversDir, { maxDepth: 2, skipGeneratedCache: true }),
+    scanCoverDirSignature(homeCoversDir, { maxDepth: 2, skipGeneratedCache: false }),
   ]);
 
   const parts = [
@@ -225,6 +317,8 @@ export async function computeSourceStamp(homeOverride = '') {
     `demo_cfg=${demoCfgSig}`,
     `demo_db=${demoDbSig}`,
     `demo_wal=${demoWalSig}`,
+    `cache_covers=${homeCacheCoversSig}`,
+    `home_covers=${homeCoversSig}`,
   ];
 
   // 未显式指定 home 覆盖且新旧目录并存时，同步侦测另一侧目录核心文件变动，避免桥接回退后缓存失步
@@ -235,12 +329,21 @@ export async function computeSourceStamp(homeOverride = '') {
     const sibling = homeDir === primary ? legacy : primary;
     if (existsSync(sibling)) {
       siblingDir = sibling;
-      const [sibCfg, sibDb, sibWal] = await Promise.all([
+      const [sibCfg, sibDb, sibWal, sibCacheCovers, sibCovers] = await Promise.all([
         statSignature(path.join(sibling, 'config.json')),
         statSignature(path.join(sibling, 'library.db')),
         statSignature(path.join(sibling, 'library.db-wal')),
+        scanCoverDirSignature(path.join(sibling, 'cache', 'covers'), { maxDepth: 2, skipGeneratedCache: true }),
+        scanCoverDirSignature(path.join(sibling, 'covers'), { maxDepth: 2, skipGeneratedCache: false }),
       ]);
-      parts.push(`sib=${sibling}`, `sib_cfg=${sibCfg}`, `sib_db=${sibDb}`, `sib_wal=${sibWal}`);
+      parts.push(
+        `sib=${sibling}`,
+        `sib_cfg=${sibCfg}`,
+        `sib_db=${sibDb}`,
+        `sib_wal=${sibWal}`,
+        `sib_cache_covers=${sibCacheCovers}`,
+        `sib_covers=${sibCovers}`
+      );
     }
   }
 
@@ -283,6 +386,7 @@ export async function computeSourceStamp(homeOverride = '') {
       vaultRoot = path.join(vaultRoot, folderRaw);
     }
     parts.push(`vault=${vaultRoot}`);
+    const explicitCoverPaths = new Set();
     for (const sub of VAULT_WATCH_SUBDIRS) {
       const dirPath = sub ? path.join(vaultRoot, sub) : vaultRoot;
       let dirStat;
@@ -301,13 +405,18 @@ export async function computeSourceStamp(homeOverride = '') {
         for (const entry of entries) {
           if (entry.name.startsWith('.') || !entry.name.endsWith('.md')) continue;
           if (!entry.isFile() && !entry.isSymbolicLink()) continue;
+          const fullMdPath = path.join(dirPath, entry.name);
           try {
-            const st = await fs.stat(path.join(dirPath, entry.name), { bigint: true });
+            const st = await fs.stat(fullMdPath, { bigint: true });
             if (!st.isFile()) continue;
             mdCount += 1;
             if (st.mtimeNs > latestMtime) latestMtime = st.mtimeNs;
             totalSize += st.size;
             mdSigs.push(`${entry.name}:${st.mtimeNs}:${st.size}`);
+            if (!sub) {
+              const covPath = await extractFrontmatterCoverPath(fullMdPath);
+              if (covPath) explicitCoverPaths.add(covPath);
+            }
           } catch {
             // 忽略并发移除的临时文件
           }
@@ -319,6 +428,25 @@ export async function computeSourceStamp(homeOverride = '') {
       parts.push(
         `dir[${sub || '.'}]=${dirStat.mtimeNs}:${mdCount}:${latestMtime}:${totalSize}:${mdSigs.join('|')}`
       );
+    }
+
+    for (const sub of VAULT_COVER_SUBDIRS) {
+      const covDirPath = sub ? path.join(vaultRoot, sub) : vaultRoot;
+      const covSig = await scanCoverDirSignature(covDirPath, {
+        maxDepth: sub ? 2 : 0,
+        skipGeneratedCache: false,
+      });
+      if (covSig !== 'missing') {
+        parts.push(`coverdir[${sub || '.'}]=${covSig}`);
+      }
+    }
+
+    if (explicitCoverPaths.size > 0) {
+      const sortedPaths = Array.from(explicitCoverPaths).sort();
+      const explicitSigs = await Promise.all(
+        sortedPaths.map(async (p) => `${p}=${await statSignature(p)}`)
+      );
+      parts.push(`explicit_covers=${explicitSigs.join('|')}`);
     }
   }
 

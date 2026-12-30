@@ -26,6 +26,7 @@ export interface GalleryBook {
   year?: string;
   year_month?: string;
   themes?: string[];
+  research_markdown?: string;
   one_liner: string;
   related_comparison_id: string | null;
   summary_paras: string[];

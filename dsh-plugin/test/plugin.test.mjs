@@ -837,3 +837,125 @@ test('set-folder unifies obsidian_notes_dir, reports legacy nested and previous 
     await fs.rm(tmpHome, { recursive: true, force: true });
   }
 });
+
+function makeValidPngBuffer(r, g, b) {
+  // 最小合法 1x1 PNG（含 IHDR / IDAT / IEND 合法结构与校验）
+  const raw = Buffer.from([0x00, r, g, b]);
+  // 预构造标准未压缩 zlib 块：78 01 01 04 00 fb ff + raw(4B) + adler32(4B)
+  let s1 = 1;
+  let s2 = 0;
+  for (const byte of raw) {
+    s1 = (s1 + byte) % 65521;
+    s2 = (s2 + s1) % 65521;
+  }
+  const adler = Buffer.alloc(4);
+  adler.writeUInt32BE(((s2 << 16) | s1) >>> 0, 0);
+  const idatData = Buffer.concat([
+    Buffer.from([0x78, 0x01, 0x01, 0x04, 0x00, 0xfb, 0xff]),
+    raw,
+    adler,
+  ]);
+
+  const crcTable = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) {
+      c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    }
+    crcTable[n] = c >>> 0;
+  }
+  const makeChunk = (typeStr, data) => {
+    const type = Buffer.from(typeStr, 'ascii');
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length, 0);
+    let crc = 0xffffffff;
+    for (const byte of Buffer.concat([type, data])) {
+      crc = crcTable[(crc ^ byte) & 0xff] ^ (crc >>> 8);
+    }
+    const crcBuf = Buffer.alloc(4);
+    crcBuf.writeUInt32BE((crc ^ 0xffffffff) >>> 0, 0);
+    return Buffer.concat([len, type, data, crcBuf]);
+  };
+
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(1, 0);
+  ihdr.writeUInt32BE(1, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // RGB
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    makeChunk('IHDR', ihdr),
+    makeChunk('IDAT', idatData),
+    makeChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+test('computeSourceStamp detects cover image replacement without modifying markdown or db files', async () => {
+  const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-rg-cover-stamp-'));
+  const vaultDir = path.join(tmpHome, 'vault_cover_watch');
+  const coversDir = path.join(vaultDir, 'covers');
+  await fs.mkdir(coversDir, { recursive: true });
+
+  const mdPath = path.join(vaultDir, '封面刷新测试书.md');
+  await fs.writeFile(
+    mdPath,
+    '---\ntitle: 封面刷新测试书\nauthor: 测试作者\n---\n\n# 封面刷新测试书\n\n## 全书回顾\n\n用于验证替换封面自动刷新缓存。\n',
+    'utf8'
+  );
+  const coverPath = path.join(coversDir, '封面刷新测试书.png');
+  const pngA = makeValidPngBuffer(28, 74, 122);
+  const pngB = makeValidPngBuffer(178, 44, 54);
+  await fs.writeFile(coverPath, pngA);
+
+  const { ctx, routes, cleanups } = createMockCordisCtx();
+  try {
+    await apply(ctx, { home: tmpHome });
+    const folderRoute = routes.get('/api/reading-gallery/folder');
+    const getRoute = routes.get('/api/reading-gallery/data');
+
+    const sw = await folderRoute.fetch(
+      new Request('http://localhost/api/reading-gallery/folder', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ vault_dir: vaultDir }),
+      })
+    );
+    assert.equal(sw.status, 200);
+
+    const firstResp = await getRoute.fetch(new Request('http://localhost/api/reading-gallery/data'));
+    assert.equal(firstResp.status, 200);
+    const firstBody = await firstResp.json();
+    const coverBefore = firstBody.data.books[0].cover;
+    assert.equal(coverBefore, `data:image/png;base64,${pngA.toString('base64')}`);
+
+    const stampBefore = await computeSourceStamp(tmpHome);
+
+    // 仅替换封面图片（不改动 .md 或 .db），并推进 mtime 确保指纹感知变更
+    await fs.writeFile(coverPath, pngB);
+    const future = new Date(Date.now() + 5000);
+    await fs.utimes(coverPath, future, future);
+
+    const stampAfter = await computeSourceStamp(tmpHome);
+    assert.notEqual(stampAfter, stampBefore, 'replacing cover image must change computeSourceStamp');
+
+    // 不带 ?refresh=1 再次请求，插件应自动失效缓存并返回新封面
+    const secondResp = await getRoute.fetch(new Request('http://localhost/api/reading-gallery/data'));
+    assert.equal(secondResp.status, 200);
+    const secondBody = await secondResp.json();
+    const coverAfter = secondBody.data.books[0].cover;
+    assert.equal(coverAfter, `data:image/png;base64,${pngB.toString('base64')}`);
+    assert.notEqual(coverAfter, coverBefore);
+
+    // 同步验证本地书库封面缓存目录变更也会刷新指纹
+    const cacheCoversDir = path.join(tmpHome, 'cache', 'covers');
+    await fs.mkdir(cacheCoversDir, { recursive: true });
+    const stampBeforeCacheCover = await computeSourceStamp(tmpHome);
+    const cachedCover = path.join(cacheCoversDir, 'custom_book_cover.png');
+    await fs.writeFile(cachedCover, pngA);
+    const stampAfterCacheCover = await computeSourceStamp(tmpHome);
+    assert.notEqual(stampAfterCacheCover, stampBeforeCacheCover);
+  } finally {
+    for (const dispose of cleanups) dispose();
+    await fs.rm(tmpHome, { recursive: true, force: true });
+  }
+});

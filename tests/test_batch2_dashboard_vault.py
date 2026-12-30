@@ -470,4 +470,3 @@ def test_bridge_delegates_to_shared_resolve_notes_dir_when_available(tmp_path: P
     assert len(called) == 1
     assert res.notes_dir == target_dir
     assert res.source == "explicit_notes_dir"
-

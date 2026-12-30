@@ -2071,6 +2071,181 @@ function ThematicReadingView({
   );
 }
 
+function safeExternalUrl(raw: string): string {
+  const s = String(raw || "").trim();
+  return /^https?:\/\/[^\s"'<>]+$/i.test(s) ? s : "";
+}
+
+function renderResearchInline(text: string): React.ReactNode[] {
+  const nodes: React.ReactNode[] = [];
+  const tokenRe = /`([^`]+)`|\*\*([^*]+)\*\*|\*([^*]+)\*|\[([^\]]+)\]\(([^)]+)\)/g;
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+  let k = 0;
+  while ((match = tokenRe.exec(text)) !== null) {
+    if (match.index > lastIdx) {
+      nodes.push(text.slice(lastIdx, match.index));
+    }
+    if (match[1] !== undefined) {
+      nodes.push(
+        <code key={`rc-${k++}`} className="research-code">
+          {match[1]}
+        </code>
+      );
+    } else if (match[2] !== undefined) {
+      nodes.push(<strong key={`rb-${k++}`}>{match[2]}</strong>);
+    } else if (match[3] !== undefined) {
+      nodes.push(<em key={`ri-${k++}`}>{match[3]}</em>);
+    } else if (match[4] !== undefined) {
+      const href = safeExternalUrl(match[5]);
+      if (href) {
+        nodes.push(
+          <a
+            key={`ra-${k++}`}
+            className="research-link"
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            {match[4]}
+          </a>
+        );
+      } else {
+        nodes.push(match[4]);
+      }
+    }
+    lastIdx = match.index + match[0].length;
+  }
+  if (lastIdx < text.length) {
+    nodes.push(text.slice(lastIdx));
+  }
+  return nodes;
+}
+
+function ResearchMarkdownBlock({ markdown }: { markdown?: string }) {
+  const src = String(markdown || "").replace(/\r\n?/g, "\n").trim();
+  if (!src) return null;
+
+  const lines = src.split("\n");
+  const blocks: React.ReactNode[] = [];
+  let i = 0;
+  let keyIdx = 0;
+
+  while (i < lines.length) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) {
+      i += 1;
+      continue;
+    }
+    if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      blocks.push(<hr key={`rhr-${keyIdx++}`} className="research-hr" />);
+      i += 1;
+      continue;
+    }
+    const hMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed);
+    if (hMatch) {
+      const level = hMatch[1].length;
+      const content = renderResearchInline(hMatch[2].trim());
+      blocks.push(
+        level <= 3 ? (
+          <h3 key={`rh3-${keyIdx++}`} className="research-h3">
+            {content}
+          </h3>
+        ) : (
+          <h4 key={`rh4-${keyIdx++}`} className="research-h4">
+            {content}
+          </h4>
+        )
+      );
+      i += 1;
+      continue;
+    }
+    if (trimmed.startsWith(">")) {
+      const qLines: string[] = [];
+      while (i < lines.length && lines[i].trim().startsWith(">")) {
+        let content = lines[i].trim().replace(/^>+\s?/, "").trim();
+        const callout = /^\[!([A-Za-z0-9_-]+)\][-+]?\s*(.*)$/.exec(content);
+        if (callout) content = callout[2].trim();
+        if (content) qLines.push(content);
+        i += 1;
+      }
+      if (qLines.length) {
+        blocks.push(
+          <blockquote key={`rq-${keyIdx++}`} className="research-quote">
+            {qLines.map((line, qIdx) => (
+              <p key={qIdx}>{renderResearchInline(line)}</p>
+            ))}
+          </blockquote>
+        );
+      }
+      continue;
+    }
+    if (/^[-*+]\s+/.test(trimmed)) {
+      const items: string[] = [];
+      while (i < lines.length && /^[-*+]\s+/.test(lines[i].trim())) {
+        items.push(lines[i].trim().replace(/^[-*+]\s+/, "").trim());
+        i += 1;
+      }
+      blocks.push(
+        <ul key={`rul-${keyIdx++}`} className="research-list">
+          {items.map((item, idx) => (
+            <li key={idx}>{renderResearchInline(item)}</li>
+          ))}
+        </ul>
+      );
+      continue;
+    }
+    if (/^\d+[.、)]\s+/.test(trimmed)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\d+[.、)]\s+/.test(lines[i].trim())) {
+        items.push(lines[i].trim().replace(/^\d+[.、)]\s+/, "").trim());
+        i += 1;
+      }
+      blocks.push(
+        <ol key={`rol-${keyIdx++}`} className="research-list">
+          {items.map((item, idx) => (
+            <li key={idx}>{renderResearchInline(item)}</li>
+          ))}
+        </ol>
+      );
+      continue;
+    }
+    const pLines: string[] = [];
+    while (i < lines.length) {
+      const t = lines[i].trim();
+      if (
+        !t ||
+        /^(#{1,4})\s+/.test(t) ||
+        t.startsWith(">") ||
+        /^[-*+]\s+/.test(t) ||
+        /^\d+[.、)]\s+/.test(t) ||
+        /^(?:-{3,}|\*{3,}|_{3,})$/.test(t)
+      ) {
+        break;
+      }
+      pLines.push(t);
+      i += 1;
+    }
+    if (pLines.length) {
+      blocks.push(
+        <p key={`rp-${keyIdx++}`} className="essay-p">
+          {renderResearchInline(pLines.join(" "))}
+        </p>
+      );
+    }
+  }
+
+  if (!blocks.length) return null;
+  return (
+    <section className="research-section" aria-label="延展研究">
+      <div className="research-head">
+        <h2 className="research-title">延展研究</h2>
+      </div>
+      <div className="research-body">{blocks}</div>
+    </section>
+  );
+}
+
 /* ==============================================================
    主应用
    ============================================================== */
@@ -2180,10 +2355,13 @@ export function App() {
 
   const handleOpenBook = (bookId: string) => {
     const target = bookMap.get(bookId);
+    const hasEssayBody = Boolean(
+      target && (target.sections.length > 0 || String(target.research_markdown || "").trim())
+    );
     setTab("shelf");
     setActiveBookId(bookId);
     setBookSubTab(
-      target && target.sections.length === 0 && target.highlights.length > 0
+      target && !hasEssayBody && target.highlights.length > 0
         ? "highlights"
         : "essay"
     );
@@ -2658,7 +2836,7 @@ export function App() {
                   </div>
                 ) : null}
 
-                {book.sections.length === 0 ? (
+                {book.sections.length === 0 && !String(book.research_markdown || "").trim() ? (
                   <div className="hl-empty">
                     本书尚未完成内容梳理；可切换至「原始划线」浏览全部摘录，或在对话中开始探讨。
                   </div>
@@ -2690,6 +2868,8 @@ export function App() {
                     ))}
                   </article>
                 ))}
+
+                <ResearchMarkdownBlock markdown={book.research_markdown} />
               </>
             ) : book.highlights.length > 0 ? (
               <div className="hl-list">

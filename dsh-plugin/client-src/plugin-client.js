@@ -2421,6 +2421,169 @@ function ThematicReadingView({
   );
 }
 
+function safeExternalUrl(raw) {
+  const s = String(raw || '').trim();
+  return /^https?:\/\/[^\s"'<>]+$/i.test(s) ? s : '';
+}
+
+function renderResearchInline(text) {
+  const nodes = [];
+  const tokenRe = /`([^`]+)`|\*\*([^*]+)\*\*|\*([^*]+)\*|\[([^\]]+)\]\(([^)]+)\)/g;
+  let lastIdx = 0;
+  let match;
+  let k = 0;
+  while ((match = tokenRe.exec(text)) !== null) {
+    if (match.index > lastIdx) {
+      nodes.push(text.slice(lastIdx, match.index));
+    }
+    if (match[1] !== undefined) {
+      nodes.push(h('code', { key: `rc-${k++}`, className: 'research-code' }, match[1]));
+    } else if (match[2] !== undefined) {
+      nodes.push(h('strong', { key: `rb-${k++}` }, match[2]));
+    } else if (match[3] !== undefined) {
+      nodes.push(h('em', { key: `ri-${k++}` }, match[3]));
+    } else if (match[4] !== undefined) {
+      const href = safeExternalUrl(match[5]);
+      if (href) {
+        nodes.push(
+          h(
+            'a',
+            {
+              key: `ra-${k++}`,
+              className: 'research-link',
+              href,
+              target: '_blank',
+              rel: 'noopener noreferrer',
+            },
+            match[4]
+          )
+        );
+      } else {
+        nodes.push(match[4]);
+      }
+    }
+    lastIdx = match.index + match[0].length;
+  }
+  if (lastIdx < text.length) {
+    nodes.push(text.slice(lastIdx));
+  }
+  return nodes;
+}
+
+function ResearchMarkdownBlock({ markdown }) {
+  const src = String(markdown || '').replace(/\r\n?/g, '\n').trim();
+  if (!src) return null;
+
+  const lines = src.split('\n');
+  const blocks = [];
+  let i = 0;
+  let keyIdx = 0;
+
+  while (i < lines.length) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) {
+      i += 1;
+      continue;
+    }
+    if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      blocks.push(h('hr', { key: `rhr-${keyIdx++}`, className: 'research-hr' }));
+      i += 1;
+      continue;
+    }
+    const hMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed);
+    if (hMatch) {
+      const level = hMatch[1].length;
+      const content = renderResearchInline(hMatch[2].trim());
+      blocks.push(
+        level <= 3
+          ? h('h3', { key: `rh3-${keyIdx++}`, className: 'research-h3' }, content)
+          : h('h4', { key: `rh4-${keyIdx++}`, className: 'research-h4' }, content)
+      );
+      i += 1;
+      continue;
+    }
+    if (trimmed.startsWith('>')) {
+      const qLines = [];
+      while (i < lines.length && lines[i].trim().startsWith('>')) {
+        let content = lines[i].trim().replace(/^>+\s?/, '').trim();
+        const callout = /^\[!([A-Za-z0-9_-]+)\][-+]?\s*(.*)$/.exec(content);
+        if (callout) content = callout[2].trim();
+        if (content) qLines.push(content);
+        i += 1;
+      }
+      if (qLines.length) {
+        blocks.push(
+          h(
+            'blockquote',
+            { key: `rq-${keyIdx++}`, className: 'research-quote' },
+            qLines.map((line, qIdx) => h('p', { key: qIdx }, renderResearchInline(line)))
+          )
+        );
+      }
+      continue;
+    }
+    if (/^[-*+]\s+/.test(trimmed)) {
+      const items = [];
+      while (i < lines.length && /^[-*+]\s+/.test(lines[i].trim())) {
+        items.push(lines[i].trim().replace(/^[-*+]\s+/, '').trim());
+        i += 1;
+      }
+      blocks.push(
+        h(
+          'ul',
+          { key: `rul-${keyIdx++}`, className: 'research-list' },
+          items.map((item, idx) => h('li', { key: idx }, renderResearchInline(item)))
+        )
+      );
+      continue;
+    }
+    if (/^\d+[.、)]\s+/.test(trimmed)) {
+      const items = [];
+      while (i < lines.length && /^\d+[.、)]\s+/.test(lines[i].trim())) {
+        items.push(lines[i].trim().replace(/^\d+[.、)]\s+/, '').trim());
+        i += 1;
+      }
+      blocks.push(
+        h(
+          'ol',
+          { key: `rol-${keyIdx++}`, className: 'research-list' },
+          items.map((item, idx) => h('li', { key: idx }, renderResearchInline(item)))
+        )
+      );
+      continue;
+    }
+    const pLines = [];
+    while (i < lines.length) {
+      const t = lines[i].trim();
+      if (
+        !t ||
+        /^(#{1,4})\s+/.test(t) ||
+        t.startsWith('>') ||
+        /^[-*+]\s+/.test(t) ||
+        /^\d+[.、)]\s+/.test(t) ||
+        /^(?:-{3,}|\*{3,}|_{3,})$/.test(t)
+      ) {
+        break;
+      }
+      pLines.push(t);
+      i += 1;
+    }
+    if (pLines.length) {
+      blocks.push(
+        h('p', { key: `rp-${keyIdx++}`, className: 'essay-p' }, renderResearchInline(pLines.join(' ')))
+      );
+    }
+  }
+
+  if (!blocks.length) return null;
+  return h(
+    'section',
+    { className: 'research-section', 'aria-label': '延展研究' },
+    h('div', { className: 'research-head' }, h('h2', { className: 'research-title' }, '延展研究')),
+    h('div', { className: 'research-body' }, blocks)
+  );
+}
+
 function ReadingGalleryApp({ cssText, icons = {} }) {
   const rootRef = useRef(null);
   const scrollRef = useRef(null);
@@ -2526,9 +2689,12 @@ function ReadingGalleryApp({ cssText, icons = {} }) {
 
   const handleOpenBook = (bookId) => {
     const target = bookMap.get(bookId);
+    const hasEssayBody = Boolean(
+      target && (target.sections.length > 0 || String(target.research_markdown || '').trim())
+    );
     setTab('shelf');
     setActiveBookId(bookId);
-    setBookSubTab(target && target.sections.length === 0 && target.highlights.length > 0 ? 'highlights' : 'essay');
+    setBookSubTab(target && !hasEssayBody && target.highlights.length > 0 ? 'highlights' : 'essay');
     scrollTop();
   };
 
@@ -3052,7 +3218,7 @@ function ReadingGalleryApp({ cssText, icons = {} }) {
                       book.summary_paras.map((para, idx) => h('p', { key: idx, className: 'essay-p' }, para))
                     )
                   : null,
-                book.sections.length === 0
+                book.sections.length === 0 && !String(book.research_markdown || '').trim()
                   ? h(
                       'div',
                       { className: 'hl-empty' },
@@ -3080,7 +3246,8 @@ function ReadingGalleryApp({ cssText, icons = {} }) {
                       : null,
                     sec.paragraphs.map((para, pIdx) => h('p', { key: pIdx, className: 'essay-p' }, para))
                   )
-                )
+                ),
+                h(ResearchMarkdownBlock, { markdown: book.research_markdown })
               )
             : book.highlights.length > 0
               ? h(

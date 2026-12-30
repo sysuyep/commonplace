@@ -773,8 +773,14 @@ def _parse_single_book_md(
         if cand.is_file():
             explicit_cover = cand
     if not explicit_cover:
-        for cov_dir in (vault_dir / "covers", vault_dir / "assets", md_path.parent):
-            for ext in (".jpg", ".jpeg", ".png", ".webp"):
+        for cov_dir in (
+            vault_dir / "covers",
+            vault_dir / "assets",
+            vault_dir / "images",
+            vault_dir / "attachments",
+            md_path.parent,
+        ):
+            for ext in (".jpg", ".jpeg", ".png", ".webp", ".gif"):
                 cand = cov_dir / f"{title_clean}{ext}"
                 if cand.is_file():
                     explicit_cover = cand
@@ -838,7 +844,10 @@ def _parse_single_book_md(
         "_sort_date": sort_date,
         "_file_mtime": md_path.stat().st_mtime,
         "themes": themes,
-        "research_markdown": "\n\n".join(research_parts).strip(),
+        "research_markdown": (
+            "\n\n".join(research_parts).strip()
+            or str(meta.get("research_markdown") or meta.get("延展研究") or "").strip()
+        ),
         "one_liner": one_liner[:110],
         "related_comparison_id": None,
         "summary_paras": summary_paras,
@@ -1734,8 +1743,8 @@ def build_gallery_from_repo(
         translator = str(detail.get("translator") or "")
         if translator and not translator.endswith("译"):
             translator = f"{translator} 译"
-        publisher = str(detail.get("publisher") or "")
-        pub_time = str(detail.get("publish_time") or "")
+        publisher = str(detail.get("publisher") or "").strip()
+        pub_time = str(detail.get("publish_time") or "").strip()
         pub_str = f"{publisher} · {pub_time}" if publisher and pub_time else (publisher or pub_time)
 
         evidence = [e for e in (detail.get("evidence") or []) if e.get("kind") != "crowd_highlight"]
@@ -1965,10 +1974,7 @@ def build_gallery_from_repo(
                     "title": display_title,
                     "subtitle": subtitle,
                     "author": author,
-                    "publisher": str(
-                        item.get("publisher")
-                        or ("机械工业出版社" if display_title == "漫步华尔街" else "中信出版社")
-                    ),
+                    "publisher": str(item.get("publisher") or "").strip(),
                     "against_books": item.get("against_books") or against,
                     "challenges": chal_text,
                     "reason": why_text,

@@ -2,11 +2,19 @@
 
 from __future__ import annotations
 
+import base64
 import json
+import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
-from .covers import load_platform_icons_data_uris
+from .covers import (
+    _image_to_data_uri,
+    _typographic_cover_svg,
+    detect_valid_raster_image_mime,
+    load_platform_icons_data_uris,
+)
 
 GALLERY_HTML_TEMPLATE = """<!DOCTYPE html>
 <html lang="zh-CN">
@@ -960,6 +968,111 @@ GALLERY_HTML_TEMPLATE = """<!DOCTYPE html>
     .essay-section { margin-bottom: 42px; }
     .essay-section:last-child { margin-bottom: 0; }
 
+    .research-section {
+      margin-top: 40px;
+      padding-top: 32px;
+      border-top: 1px solid var(--line);
+    }
+
+    .research-head {
+      display: flex;
+      align-items: baseline;
+      padding-bottom: 10px;
+      margin-bottom: 20px;
+      border-bottom: 1px solid var(--line-strong);
+    }
+
+    .research-title {
+      margin: 0;
+      font-family: var(--serif);
+      font-size: 21px;
+      font-weight: 700;
+      line-height: 1.38;
+      color: var(--ink);
+      letter-spacing: 0.02em;
+    }
+
+    .research-body {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .research-h3 {
+      margin: 10px 0 2px;
+      font-family: var(--serif);
+      font-size: 17px;
+      font-weight: 700;
+      line-height: 1.45;
+      color: var(--ink);
+    }
+
+    .research-h4 {
+      margin: 6px 0 0;
+      font-family: var(--serif);
+      font-size: 15.5px;
+      font-weight: 600;
+      line-height: 1.5;
+      color: var(--ink-2);
+    }
+
+    .research-body .essay-p {
+      margin: 0;
+      font-family: var(--serif);
+      font-size: 15.5px;
+      line-height: 1.92;
+      color: var(--ink-body);
+    }
+
+    .research-list {
+      margin: 0;
+      padding-left: 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-family: var(--serif);
+      font-size: 15.5px;
+      line-height: 1.86;
+      color: var(--ink-body);
+    }
+
+    .research-quote {
+      margin: 2px 0;
+      padding: 14px 18px;
+      background: var(--paper-wash);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      font-family: var(--serif);
+      font-size: 15px;
+      line-height: 1.84;
+      color: var(--ink-2);
+    }
+
+    .research-quote p { margin: 0; }
+    .research-quote p + p { margin-top: 8px; }
+
+    .research-code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 13px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: var(--paper-wash);
+      border: 1px solid var(--line);
+      color: var(--ink);
+    }
+
+    .research-link {
+      color: var(--accent);
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+
+    .research-hr {
+      border: none;
+      border-top: 1px solid var(--line);
+      margin: 6px 0;
+    }
+
     .essay-h2 {
       margin: 0 0 18px;
       font-family: var(--serif);
@@ -1648,6 +1761,9 @@ GALLERY_HTML_TEMPLATE = """<!DOCTYPE html>
 
     .essay-blocks { display: flex; flex-direction: column; gap: 28px; }
     .essay-subblock { display: flex; flex-direction: column; gap: 11px; }
+    .essay-subblock + .chapter-head,
+    .essay-blocks + .chapter-head { margin-top: 36px; }
+    .essay-subblock + .footnotes-drawer { margin-top: 24px; }
 
     .essay-subhead {
       margin: 0;
@@ -2159,6 +2275,8 @@ GALLERY_HTML_TEMPLATE = """<!DOCTYPE html>
       .topic-headline { font-size: 20px; }
       .chapter-title { font-size: 19px; }
       .reading-body { padding: 18px 16px 36px; gap: 30px; }
+      .essay-subblock + .chapter-head,
+      .essay-blocks + .chapter-head { margin-top: 28px; }
       .tree-viewport { height: 224px; }
       .counter-left { padding: 22px 16px; }
       .counter-right { padding: 18px 18px 20px; }
@@ -2294,7 +2412,145 @@ GALLERY_HTML_TEMPLATE = """<!DOCTYPE html>
         .replace(/&/g, "&amp;")
         .replace(/</g, "&lt;")
         .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;");
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    function safeImgUrl(url) {
+      const s = String(url || "").trim();
+      if (/^data:image\\/(?:png|jpeg|webp|gif|svg\\+xml);base64,[A-Za-z0-9+/=]+$/i.test(s)) {
+        return s;
+      }
+      return "";
+    }
+
+    function safeHttpUrl(url) {
+      const s = String(url || "").trim();
+      if (/^https?:\\/\\/[^\\s"'<>]+$/i.test(s)) return s;
+      return "";
+    }
+
+    function safeCssRgb(val, fallback) {
+      const m = /^\\s*(\\d{1,3})\\s*,\\s*(\\d{1,3})\\s*,\\s*(\\d{1,3})\\s*$/.exec(String(val || ""));
+      if (!m) return fallback;
+      const clamp = (n) => Math.max(0, Math.min(255, Number(n)));
+      return `${clamp(m[1])}, ${clamp(m[2])}, ${clamp(m[3])}`;
+    }
+
+    function safeCssHex(val, fallback) {
+      const s = String(val || "").trim();
+      return /^#[0-9a-fA-F]{3,8}$/.test(s) ? s : fallback;
+    }
+
+    function renderInlineResearchMd(raw) {
+      const text = String(raw || "");
+      const tokenRe = /`([^`]+)`|\\*\\*([^*]+)\\*\\*|\\*([^*]+)\\*|\\[([^\\]]+)\\]\\(([^)]+)\\)/g;
+      let out = "";
+      let lastIdx = 0;
+      let m;
+      while ((m = tokenRe.exec(text)) !== null) {
+        if (m.index > lastIdx) out += esc(text.slice(lastIdx, m.index));
+        if (m[1] !== undefined) {
+          out += `<code class="research-code">${esc(m[1])}</code>`;
+        } else if (m[2] !== undefined) {
+          out += `<strong>${esc(m[2])}</strong>`;
+        } else if (m[3] !== undefined) {
+          out += `<em>${esc(m[3])}</em>`;
+        } else if (m[4] !== undefined) {
+          const href = safeHttpUrl(m[5]);
+          if (href) {
+            out += `<a class="research-link" href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(m[4])}</a>`;
+          } else {
+            out += esc(m[4]);
+          }
+        }
+        lastIdx = m.index + m[0].length;
+      }
+      if (lastIdx < text.length) out += esc(text.slice(lastIdx));
+      return out;
+    }
+
+    function renderResearchMarkdown(raw) {
+      const src = String(raw || "").replace(/\\r\\n?/g, "\\n").trim();
+      if (!src) return "";
+      const lines = src.split("\\n");
+      const out = [];
+      let i = 0;
+      while (i < lines.length) {
+        const trimmed = lines[i].trim();
+        if (!trimmed) {
+          i += 1;
+          continue;
+        }
+        if (/^(?:-{3,}|\\*{3,}|_{3,})$/.test(trimmed)) {
+          out.push('<hr class="research-hr" />');
+          i += 1;
+          continue;
+        }
+        const hMatch = /^(#{1,4})\\s+(.+)$/.exec(trimmed);
+        if (hMatch) {
+          const level = hMatch[1].length;
+          const tag = level <= 3 ? "h3" : "h4";
+          const cls = level <= 3 ? "research-h3" : "research-h4";
+          out.push(`<${tag} class="${cls}">${renderInlineResearchMd(hMatch[2].trim())}</${tag}>`);
+          i += 1;
+          continue;
+        }
+        if (trimmed.startsWith(">")) {
+          const qLines = [];
+          while (i < lines.length && lines[i].trim().startsWith(">")) {
+            let content = lines[i].trim().replace(/^>+\\s?/, "").trim();
+            const callout = /^\\[!([A-Za-z0-9_-]+)\\][-+]?\\s*(.*)$/.exec(content);
+            if (callout) {
+              content = callout[2].trim();
+            }
+            if (content) qLines.push(content);
+            i += 1;
+          }
+          if (qLines.length) {
+            out.push(`<blockquote class="research-quote">${qLines.map((l) => `<p>${renderInlineResearchMd(l)}</p>`).join("")}</blockquote>`);
+          }
+          continue;
+        }
+        if (/^[-*+]\\s+/.test(trimmed)) {
+          const items = [];
+          while (i < lines.length && /^[-*+]\\s+/.test(lines[i].trim())) {
+            items.push(lines[i].trim().replace(/^[-*+]\\s+/, "").trim());
+            i += 1;
+          }
+          out.push(`<ul class="research-list">${items.map((it) => `<li>${renderInlineResearchMd(it)}</li>`).join("")}</ul>`);
+          continue;
+        }
+        if (/^\\d+[\\.、)]\\s+/.test(trimmed)) {
+          const items = [];
+          while (i < lines.length && /^\\d+[\\.、)]\\s+/.test(lines[i].trim())) {
+            items.push(lines[i].trim().replace(/^\\d+[\\.、)]\\s+/, "").trim());
+            i += 1;
+          }
+          out.push(`<ol class="research-list">${items.map((it) => `<li>${renderInlineResearchMd(it)}</li>`).join("")}</ol>`);
+          continue;
+        }
+        const pLines = [];
+        while (i < lines.length) {
+          const t = lines[i].trim();
+          if (
+            !t ||
+            /^(#{1,4})\\s+/.test(t) ||
+            t.startsWith(">") ||
+            /^[-*+]\\s+/.test(t) ||
+            /^\\d+[\\.、)]\\s+/.test(t) ||
+            /^(?:-{3,}|\\*{3,}|_{3,})$/.test(t)
+          ) {
+            break;
+          }
+          pLines.push(t);
+          i += 1;
+        }
+        if (pLines.length) {
+          out.push(`<p class="essay-p">${renderInlineResearchMd(pLines.join(" "))}</p>`);
+        }
+      }
+      return out.join("");
     }
 
     function stripBookMarks(raw) {
@@ -2942,16 +3198,22 @@ GALLERY_HTML_TEMPLATE = """<!DOCTYPE html>
             </div>
           ` : `
             <div class="ribbon-list${useStack ? " is-stacked" : ""}" id="ribbonList">
-              ${matched.map((b, idx) => `
+              ${matched.map((b, idx) => {
+                const covSrc = safeImgUrl(b.cover);
+                const wmSrc = safeImgUrl(b.cover_watermark);
+                const rDeep = safeCssRgb(b.ribbon_deep, "30, 75, 122");
+                const rMid = safeCssRgb(b.ribbon_mid, "45, 95, 150");
+                const rTint = safeCssRgb(b.ribbon_tint, "215, 228, 248");
+                return `
                 <article
                   role="button"
                   tabindex="0"
                   class="ribbon-card"
                   data-open-book="${esc(b.id)}"
                   data-card-idx="${idx}"
-                  style="--ribbon-deep: ${b.ribbon_deep}; --ribbon-mid: ${b.ribbon_mid}; --ribbon-tint: ${b.ribbon_tint || "215, 228, 248"};"
+                  style="--ribbon-deep: ${esc(rDeep)}; --ribbon-mid: ${esc(rMid)}; --ribbon-tint: ${esc(rTint)};"
                 >
-                  ${b.cover_watermark ? `<div class="ribbon-wm" style="--wm-img: url('${b.cover_watermark}');" aria-hidden="true"></div>` : ""}
+                  ${wmSrc ? `<div class="ribbon-wm" style="--wm-img: url('${esc(wmSrc)}');" aria-hidden="true"></div>` : ""}
                   <div class="ribbon-glare" aria-hidden="true"></div>
                   <div class="ribbon-content">
                     <div class="ribbon-eyebrow tabular">
@@ -2968,11 +3230,12 @@ GALLERY_HTML_TEMPLATE = """<!DOCTYPE html>
                   </div>
                   <div class="ribbon-cover-wrap">
                     <div class="book-cover-frame ribbon-cover">
-                      <img src="${b.cover}" alt="《${esc(b.title)}》封面" />
+                      ${covSrc ? `<img src="${esc(covSrc)}" alt="《${esc(b.title)}》封面" />` : ""}
                     </div>
                   </div>
                 </article>
-              `).join("")}
+              `;
+              }).join("")}
             </div>
           `}
         </div>
@@ -2983,6 +3246,14 @@ GALLERY_HTML_TEMPLATE = """<!DOCTYPE html>
       const related = book.related_comparison_id
         ? (DATA.comparisons || []).find((c) => c.id === book.related_comparison_id)
         : null;
+      const researchHtml = renderResearchMarkdown(book.research_markdown);
+      const bookCoverSrc = safeImgUrl(book.cover);
+      const wereadHref = safeHttpUrl(book.weread_url);
+      const doubanHref = safeHttpUrl(book.douban_url);
+      const wereadIcon = safeImgUrl(ICONS.weread);
+      const doubanIcon = safeImgUrl(ICONS.douban);
+      const cardTint = safeCssHex(book.tint_hex, "#DCE5F0");
+      const cardRgb = safeCssRgb(book.tint_rgb, "220, 229, 240");
 
       const bodyHtml = state.bookSubTab === "essay"
         ? `
@@ -2992,7 +3263,7 @@ GALLERY_HTML_TEMPLATE = """<!DOCTYPE html>
               ${(book.summary_paras || []).map((p) => `<p class="essay-p">${esc(p)}</p>`).join("")}
             </div>
           ` : ""}
-          ${!(book.sections || []).length ? `<div class="hl-empty">本书尚未完成内容梳理；可切换至「原始划线」浏览全部摘录，或在对话中开始探讨。</div>` : ""}
+          ${!(book.sections || []).length && !researchHtml ? `<div class="hl-empty">本书尚未完成内容梳理；可切换至「原始划线」浏览全部摘录，或在对话中开始探讨。</div>` : ""}
           ${(book.sections || []).map((sec, i) => `
             <article class="essay-section">
               <h2 class="essay-h2">
@@ -3009,6 +3280,16 @@ GALLERY_HTML_TEMPLATE = """<!DOCTYPE html>
               ${(sec.paragraphs || []).map((p) => `<p class="essay-p">${esc(p)}</p>`).join("")}
             </article>
           `).join("")}
+          ${researchHtml ? `
+            <section class="research-section" aria-label="延展研究">
+              <div class="research-head">
+                <h2 class="research-title">延展研究</h2>
+              </div>
+              <div class="research-body">
+                ${researchHtml}
+              </div>
+            </section>
+          ` : ""}
         `
         : (book.highlights && book.highlights.length
           ? `
@@ -3029,15 +3310,15 @@ GALLERY_HTML_TEMPLATE = """<!DOCTYPE html>
           <div class="reader-nav-bar">
             <button type="button" class="back-link" id="backToShelf">← 返回书架</button>
             <div class="reader-source-links">
-              ${book.weread_url ? `
-                <a class="platform-btn is-weread is-compact" href="${esc(book.weread_url)}" target="_blank" rel="noopener noreferrer">
-                  ${ICONS.weread ? `<img class="platform-icon-img" src="${ICONS.weread}" alt="" aria-hidden="true" />` : ""}
+              ${wereadHref ? `
+                <a class="platform-btn is-weread is-compact" href="${esc(wereadHref)}" target="_blank" rel="noopener noreferrer">
+                  ${wereadIcon ? `<img class="platform-icon-img" src="${esc(wereadIcon)}" alt="" aria-hidden="true" />` : ""}
                   <span>微信读书</span>
                 </a>
               ` : ""}
-              ${book.douban_url ? `
-                <a class="platform-btn is-douban is-compact" href="${esc(book.douban_url)}" target="_blank" rel="noopener noreferrer">
-                  ${ICONS.douban ? `<img class="platform-icon-img" src="${ICONS.douban}" alt="" aria-hidden="true" />` : ""}
+              ${doubanHref ? `
+                <a class="platform-btn is-douban is-compact" href="${esc(doubanHref)}" target="_blank" rel="noopener noreferrer">
+                  ${doubanIcon ? `<img class="platform-icon-img" src="${esc(doubanIcon)}" alt="" aria-hidden="true" />` : ""}
                   <span>豆瓣读书</span>
                 </a>
               ` : ""}
@@ -3045,11 +3326,11 @@ GALLERY_HTML_TEMPLATE = """<!DOCTYPE html>
           </div>
 
           <article class="reading-sheet">
-            <header class="book-masthead" style="--card-tint: ${book.tint_hex}; --card-rgb: ${book.tint_rgb};">
-              <div class="masthead-bg" style="background-image: url('${book.cover}');"></div>
+            <header class="book-masthead" style="--card-tint: ${esc(cardTint)}; --card-rgb: ${esc(cardRgb)};">
+              ${bookCoverSrc ? `<div class="masthead-bg" style="background-image: url('${esc(bookCoverSrc)}');"></div>` : ""}
               <div class="masthead-veil"></div>
               <div class="book-cover-frame masthead-cover">
-                <img src="${book.cover}" alt="《${esc(book.title)}》封面" />
+                ${bookCoverSrc ? `<img src="${esc(bookCoverSrc)}" alt="《${esc(book.title)}》封面" />` : ""}
               </div>
               <div class="masthead-info">
                 <h1 class="masthead-title">《${esc(book.title)}》</h1>
@@ -3670,14 +3951,17 @@ GALLERY_HTML_TEMPLATE = """<!DOCTYPE html>
       if (coverBooks.length > 0 && coverBooks.length <= 4) {
         coversHtml = `
           <div class="covers-static-row">
-            ${coverBooks.map((bk) => `
+            ${coverBooks.map((bk) => {
+              const bkCoverSrc = safeImgUrl(bk.cover);
+              return `
               <button type="button" class="cover-static-btn" data-open-book="${esc(bk.id)}" title="查看《${esc(bk.title)}》笔记">
                 <div class="book-cover-frame cover-static-box">
-                  <img src="${bk.cover}" alt="《${esc(bk.title)}》封面" />
+                  ${bkCoverSrc ? `<img src="${esc(bkCoverSrc)}" alt="《${esc(bk.title)}》封面" />` : ""}
                 </div>
                 <span class="cover-static-title">${esc(bk.title)}</span>
               </button>
-            `).join("")}
+            `;
+            }).join("")}
           </div>
         `;
       } else if (coverBooks.length >= 5) {
@@ -3690,13 +3974,16 @@ GALLERY_HTML_TEMPLATE = """<!DOCTYPE html>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18l6-6-6-6" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </button>
             <div class="carousel-stage" id="carStage">
-              ${coverBooks.map((bk, idx) => `
+              ${coverBooks.map((bk, idx) => {
+                const bkCoverSrc = safeImgUrl(bk.cover);
+                return `
                 <button type="button" class="carousel-card" data-car-idx="${idx}" title="${esc(bk.title)}" aria-label="${esc(bk.title)}">
                   <div class="book-cover-frame">
-                    <img src="${bk.cover}" alt="《${esc(bk.title)}》封面" />
+                    ${bkCoverSrc ? `<img src="${esc(bkCoverSrc)}" alt="《${esc(bk.title)}》封面" />` : ""}
                   </div>
                 </button>
-              `).join("")}
+              `;
+              }).join("")}
             </div>
           </div>
         `;
@@ -3885,13 +4172,20 @@ GALLERY_HTML_TEMPLATE = """<!DOCTYPE html>
               const metaLine = [item.author, item.publisher].filter(Boolean).map(esc).join(" · ");
               const againstList = (item.against_books || []).map((b) => stripBookMarks(b)).filter(Boolean);
               const contrastProse = resolveContrastProse(item);
+              const itemCoverSrc = safeImgUrl(item.cover);
+              const cDeep = safeCssRgb(item.ribbon_deep, "30, 75, 122");
+              const cTint = safeCssRgb(item.tint_rgb, "220, 229, 240");
+              const itemDoubanHref = safeHttpUrl(item.douban_url);
+              const itemWereadHref = safeHttpUrl(item.weread_url);
+              const doubanIcon = safeImgUrl(ICONS.douban);
+              const wereadIcon = safeImgUrl(ICONS.weread);
               return `
-                <article class="counter-card" style="--c-deep: ${item.ribbon_deep || "30, 75, 122"}; --c-tint: ${item.tint_rgb || "220, 229, 240"};">
-                  <div class="counter-bg" style="background-image: url('${item.cover}');" aria-hidden="true"></div>
+                <article class="counter-card" style="--c-deep: ${esc(cDeep)}; --c-tint: ${esc(cTint)};">
+                  ${itemCoverSrc ? `<div class="counter-bg" style="background-image: url('${esc(itemCoverSrc)}');" aria-hidden="true"></div>` : ""}
                   <div class="counter-veil" aria-hidden="true"></div>
                   <div class="counter-left">
                     <div class="book-cover-frame counter-cover">
-                      <img src="${item.cover}" alt="${esc(cleanTitle)}封面" />
+                      ${itemCoverSrc ? `<img src="${esc(itemCoverSrc)}" alt="${esc(cleanTitle)}封面" />` : ""}
                     </div>
                   </div>
                   <div class="counter-right">
@@ -3905,16 +4199,20 @@ GALLERY_HTML_TEMPLATE = """<!DOCTYPE html>
                     </div>
                     ${contrastProse ? `<p class="counter-contrast-prose">${esc(contrastProse)}</p>` : ""}
                     <div class="counter-foot-actions">
-                      <a class="platform-btn is-douban" href="${esc(item.douban_url)}" target="_blank" rel="noopener noreferrer">
-                        ${ICONS.douban ? `<img class="platform-icon-img" src="${ICONS.douban}" alt="" aria-hidden="true" />` : ""}
-                        <span>豆瓣读书</span>
-                        ${PLATFORM_CHEVRON_SVG}
-                      </a>
-                      <a class="platform-btn is-weread" href="${esc(item.weread_url)}" target="_blank" rel="noopener noreferrer">
-                        ${ICONS.weread ? `<img class="platform-icon-img" src="${ICONS.weread}" alt="" aria-hidden="true" />` : ""}
-                        <span>微信读书</span>
-                        ${PLATFORM_CHEVRON_SVG}
-                      </a>
+                      ${itemDoubanHref ? `
+                        <a class="platform-btn is-douban" href="${esc(itemDoubanHref)}" target="_blank" rel="noopener noreferrer">
+                          ${doubanIcon ? `<img class="platform-icon-img" src="${esc(doubanIcon)}" alt="" aria-hidden="true" />` : ""}
+                          <span>豆瓣读书</span>
+                          ${PLATFORM_CHEVRON_SVG}
+                        </a>
+                      ` : ""}
+                      ${itemWereadHref ? `
+                        <a class="platform-btn is-weread" href="${esc(itemWereadHref)}" target="_blank" rel="noopener noreferrer">
+                          ${wereadIcon ? `<img class="platform-icon-img" src="${esc(wereadIcon)}" alt="" aria-hidden="true" />` : ""}
+                          <span>微信读书</span>
+                          ${PLATFORM_CHEVRON_SVG}
+                        </a>
+                      ` : ""}
                     </div>
                   </div>
                 </article>
@@ -4187,9 +4485,128 @@ GALLERY_HTML_TEMPLATE = """<!DOCTYPE html>
 """
 
 
+_DATA_RASTER_RE = re.compile(
+    r"^data:image/(?:png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$",
+    re.IGNORECASE,
+)
+_CSS_RGB_RE = re.compile(r"^\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*$")
+_CSS_HEX_RE = re.compile(r"^#[0-9a-fA-F]{3,8}$")
+
+
+def _sanitize_http_url(raw: Any) -> str:
+    s = str(raw or "").strip()
+    if not s or any(ch in s for ch in ('"', "'", "<", ">", "\n", "\r", "\t", " ")):
+        return ""
+    parsed = urlparse(s)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        return ""
+    return s
+
+
+def _sanitize_css_rgb(raw: Any, default: str) -> str:
+    m = _CSS_RGB_RE.match(str(raw or ""))
+    if not m:
+        return default
+    vals = [str(max(0, min(255, int(m.group(i))))) for i in (1, 2, 3)]
+    return ", ".join(vals)
+
+
+def _sanitize_css_hex(raw: Any, default: str) -> str:
+    s = str(raw or "").strip()
+    return s if _CSS_HEX_RE.match(s) else default
+
+
+def _sanitize_cover_value(
+    raw: Any,
+    *,
+    title: str,
+    author: str,
+    palette: dict[str, str],
+    allow_fallback: bool,
+) -> str:
+    """校验离线页面内嵌封面（仅放行魔数合法的 PNG/JPEG/WebP/GIF；非法或损坏封面安全降级）。"""
+    s = str(raw or "").strip()
+    if s:
+        m = _DATA_RASTER_RE.match(s)
+        if m:
+            b64_payload = re.sub(r"\s+", "", m.group(1))
+            try:
+                decoded = base64.b64decode(b64_payload, validate=True)
+            except Exception:
+                decoded = b""
+            mime = detect_valid_raster_image_mime(decoded)
+            if mime:
+                return f"data:{mime};base64,{base64.b64encode(decoded).decode('ascii')}"
+        elif ":" not in s.split("/", 1)[0]:
+            # 允许传入本地光栅图片路径时先执行魔数校验并内嵌为安全 Data URI
+            try:
+                cand = Path(s).expanduser()
+                if cand.is_file():
+                    uri = _image_to_data_uri(cand)
+                    if uri:
+                        return uri
+            except OSError:
+                pass
+    if allow_fallback:
+        return _typographic_cover_svg(title, author, palette)
+    return ""
+
+
+def _sanitize_book_entry(item: dict[str, Any]) -> dict[str, Any]:
+    out = dict(item)
+    palette = {
+        "ribbon_deep": _sanitize_css_rgb(out.get("ribbon_deep"), "30, 75, 122"),
+        "ribbon_mid": _sanitize_css_rgb(out.get("ribbon_mid"), "45, 95, 150"),
+    }
+    out["ribbon_deep"] = palette["ribbon_deep"]
+    out["ribbon_mid"] = palette["ribbon_mid"]
+    if "ribbon_tint" in out:
+        out["ribbon_tint"] = _sanitize_css_rgb(out.get("ribbon_tint"), "215, 228, 248")
+    if "tint_hex" in out:
+        out["tint_hex"] = _sanitize_css_hex(out.get("tint_hex"), "#DCE5F0")
+    if "tint_rgb" in out:
+        out["tint_rgb"] = _sanitize_css_rgb(out.get("tint_rgb"), "220, 229, 240")
+    title = str(out.get("title") or "")
+    author = str(out.get("author") or "")
+    out["cover"] = _sanitize_cover_value(
+        out.get("cover"),
+        title=title,
+        author=author,
+        palette=palette,
+        allow_fallback=True,
+    )
+    if "cover_watermark" in out:
+        out["cover_watermark"] = _sanitize_cover_value(
+            out.get("cover_watermark"),
+            title=title,
+            author=author,
+            palette=palette,
+            allow_fallback=False,
+        )
+    if "douban_url" in out:
+        out["douban_url"] = _sanitize_http_url(out.get("douban_url"))
+    if "weread_url" in out:
+        out["weread_url"] = _sanitize_http_url(out.get("weread_url"))
+    return out
+
+
+def _sanitize_gallery_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    sanitized = dict(payload)
+    sanitized["books"] = [
+        _sanitize_book_entry(b) if isinstance(b, dict) else b
+        for b in (payload.get("books") or [])
+    ]
+    sanitized["extended_books"] = [
+        _sanitize_book_entry(e) if isinstance(e, dict) else e
+        for e in (payload.get("extended_books") or [])
+    ]
+    return sanitized
+
+
 def render_gallery_html(payload: dict[str, Any]) -> str:
     """将统一阅读馆数据渲染为单文件离线 HTML 页面。"""
-    safe_json = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
+    clean_payload = _sanitize_gallery_payload(payload)
+    safe_json = json.dumps(clean_payload, ensure_ascii=False).replace("</", "<\\/")
     icons_json = json.dumps(load_platform_icons_data_uris(), ensure_ascii=False).replace("</", "<\\/")
     return (
         GALLERY_HTML_TEMPLATE
