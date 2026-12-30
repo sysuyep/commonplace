@@ -26,6 +26,7 @@ export interface GalleryBook {
   year?: string;
   year_month?: string;
   themes?: string[];
+  research_markdown?: string;
   one_liner: string;
   related_comparison_id: string | null;
   summary_paras: string[];
@@ -99,6 +100,8 @@ export interface GalleryComparison {
   positions: GalleryPosition[];
   clashes: GalleryClash[];
   synthesis: string;
+  supplements?: string[];
+  user_notes?: string;
   citations: GalleryCitation[];
 }
 
@@ -145,17 +148,30 @@ export interface GalleryIgnoredBooks {
   entries: GalleryIgnoredEntry[];
 }
 
+export interface GalleryLegacyDir {
+  kind: "legacy_nested_dir" | "previous_notes_dir" | string;
+  path: string;
+  note_files: string[];
+  note_count: number;
+  message: string;
+}
+
 export interface GalleryPayload {
   ok: boolean;
   demo_mode: boolean;
   source_mode: "vault" | "library";
   source_label: string;
   vault_dir: string;
+  notes_dir?: string;
+  legacy_dirs?: GalleryLegacyDir[];
+  directory_warnings?: string[];
   books: GalleryBook[];
   themes?: GalleryThemeSummary[];
   comparisons: GalleryComparison[];
   extended_books: GalleryExtendedBook[];
   ignored_books?: GalleryIgnoredBooks;
+  restored_count?: number;
+  message?: string;
   removed?: {
     book_id: string;
     external_id: string;
@@ -183,9 +199,9 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   }
   if (!resp.ok) {
     const detail =
-      data && typeof data === "object" && "detail" in data
-        ? String((data as { detail: unknown }).detail)
-        : `请求失败（状态码 ${resp.status}）`;
+      data && typeof data === "object" && "detail" in data && typeof data.detail === "string" && data.detail.trim()
+        ? data.detail
+        : resp.status === 403 ? "当前书库不允许此操作。" : `请求失败（状态码 ${resp.status}）`;
     throw new Error(detail);
   }
   return data as T;
@@ -203,11 +219,30 @@ export function setGalleryFolder(vaultDir: string): Promise<GalleryPayload> {
   });
 }
 
-export function removeGalleryBook(params: {
+// 旧版服务使用同一移出地址直接删除记录，恢复时也可能重置示例书房。
+async function requireSafeBookActions() {
+  type Schema = { paths?: Record<string, { delete?: { parameters?: { name: string; in: string }[] } }> };
+  const schema = await requestJson<Schema>("/openapi.json", { cache: "no-store" });
+  const params = schema?.paths?.["/api/v1/books/{book_id}"]?.delete?.parameters;
+  if (!Array.isArray(params) || !params.some((p) => p.name === "confirm" && p.in === "query")) {
+    throw new Error("无法确认当前服务支持安全移出。请更新本地阅读服务后重试。");
+  }
+}
+
+export async function permanentlyDeleteBook(bookId: string, confirm: true) {
+  if (confirm !== true || !bookId.trim()) throw new Error("请确认要彻底删除的书目。");
+  await requireSafeBookActions();
+  return requestJson<{ ok: boolean; deleted_book_id: string; deleted_counts: Record<string, number>; message: string }>(
+    `/api/v1/books/${encodeURIComponent(bookId)}?confirm=true`, { method: "DELETE" }
+  );
+}
+
+export async function removeGalleryBook(params: {
   bookId: string;
   title?: string;
   externalId?: string;
 }): Promise<GalleryPayload> {
+  await requireSafeBookActions();
   const qs = new URLSearchParams();
   if (params.title) qs.set("title", params.title);
   if (params.externalId) qs.set("external_id", params.externalId);
@@ -218,12 +253,13 @@ export function removeGalleryBook(params: {
   );
 }
 
-export function restoreGalleryBook(params: {
+export async function restoreGalleryBook(params: {
   bookId?: string;
   title?: string;
   externalId?: string;
   all?: boolean;
 }): Promise<GalleryPayload> {
+  await requireSafeBookActions();
   return requestJson<GalleryPayload>("/api/v1/gallery/books/restore", {
     method: "POST",
     body: JSON.stringify({

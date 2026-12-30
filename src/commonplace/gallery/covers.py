@@ -281,10 +281,64 @@ def _clean_title_key(title: str) -> str:
     return t
 
 
+MAX_COVER_IMAGE_BYTES = 20 * 1024 * 1024
+
+
+def detect_valid_raster_image_mime(raw: bytes) -> str | None:
+    """严格校验光栅图片文件头魔数与基础结构完整性（仅放行有效 PNG / JPEG / WebP / GIF）。"""
+    if not raw or len(raw) > MAX_COVER_IMAGE_BYTES:
+        return None
+
+    # PNG: 8 字节签名 + 合法 IHDR 尺寸 + 包含 IEND 结束块
+    if len(raw) >= 33 and raw[:8] == b"\x89PNG\r\n\x1a\n" and raw[12:16] == b"IHDR":
+        ihdr_len = struct.unpack_from(">I", raw, 8)[0]
+        width, height = struct.unpack_from(">II", raw, 16)
+        if ihdr_len == 13 and 0 < width <= 20000 and 0 < height <= 20000 and b"IEND" in raw[29:]:
+            return "image/png"
+        return None
+
+    # JPEG: SOI (FF D8 FF) + 标准段标记 + 最小长度校验（拒绝伪装文本/HTML/SVG 或极短截断文件）
+    if (
+        len(raw) >= 32
+        and raw[:3] == b"\xff\xd8\xff"
+        and raw[3] in (0xC0, 0xC2, 0xDB, 0xE0, 0xE1, 0xE2, 0xED, 0xEE, 0xFE)
+    ):
+        head_lower = raw[:512].lower()
+        if not any(tag in head_lower for tag in (b"<html", b"<script", b"<svg", b"<!doctype")):
+            return "image/jpeg"
+        return None
+
+    # WebP: RIFF....WEBP + VP8/VP8L/VP8X 块头与长度校核
+    if (
+        len(raw) >= 20
+        and raw[:4] == b"RIFF"
+        and raw[8:12] == b"WEBP"
+        and raw[12:16] in (b"VP8 ", b"VP8L", b"VP8X")
+    ):
+        riff_size = struct.unpack_from("<I", raw, 4)[0]
+        if riff_size >= 12 and len(raw) >= riff_size + 8:
+            return "image/webp"
+        return None
+
+    # GIF: GIF87a / GIF89a + 合法正尺寸
+    if len(raw) >= 14 and raw[:6] in (b"GIF87a", b"GIF89a"):
+        width, height = struct.unpack_from("<HH", raw, 6)
+        if 0 < width <= 20000 and 0 < height <= 20000:
+            return "image/gif"
+        return None
+
+    return None
+
+
 def _image_to_data_uri(img_path: Path) -> str:
-    raw = img_path.read_bytes()
-    ext = img_path.suffix.lower()
-    mime = "image/png" if ext == ".png" else "image/webp" if ext == ".webp" else "image/jpeg"
+    """校验本地光栅图片魔数与结构后编码为 Data URI；非法或损坏文件返回空串。"""
+    try:
+        raw = img_path.read_bytes()
+    except OSError:
+        return ""
+    mime = detect_valid_raster_image_mime(raw)
+    if not mime:
+        return ""
     return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
 
 
@@ -753,7 +807,7 @@ def _fetch_cover_and_douban_online(
                     for prefix in ("/t9_", "/t6_", "/s_"):
                         cand = re.sub(r"/[st]\d?_", prefix, raw_cov)
                         cr = http_get(cand, headers=headers, timeout=8.0)
-                        if cr.status_code == 200 and len(cr.content) > 2500:
+                        if cr.status_code == 200 and len(cr.content) > 2500 and detect_valid_raster_image_mime(cr.content):
                             cover_out.write_bytes(cr.content)
                             cover_path = cover_out
                             break
@@ -817,7 +871,12 @@ def cache_cover_from_url(
         for url in candidates:
             resp = http_get(url, headers=headers, timeout=timeout)
             ctype = (resp.headers.get("content-type") or "").lower()
-            if resp.status_code == 200 and len(resp.content) > 2000 and ("image" in ctype or not ctype):
+            if (
+                resp.status_code == 200
+                and len(resp.content) > 2000
+                and ("image" in ctype or not ctype)
+                and detect_valid_raster_image_mime(resp.content)
+            ):
                 cover_out.write_bytes(resp.content)
                 return cover_out
     except Exception:
@@ -861,17 +920,21 @@ def resolve_book_visual(
     douban_url = explicit_douban_url.strip()
     cached_book_intro = ""
 
-    # 1. 显式本地封面路径
+    # 1. 显式本地封面路径（严格校验图片魔数与结构，非法/损坏文件不采纳）
     if explicit_cover_path and explicit_cover_path.is_file():
-        cover_file_used = explicit_cover_path
-        cover_uri = _image_to_data_uri(explicit_cover_path)
+        cand_uri = _image_to_data_uri(explicit_cover_path)
+        if cand_uri:
+            cover_file_used = explicit_cover_path
+            cover_uri = cand_uri
 
     # 2. 内置高清演示封面
     if not cover_uri and curated:
         bundled = DEMO_COVERS_DIR / curated["cover_file"]
         if bundled.is_file():
-            cover_file_used = bundled
-            cover_uri = _image_to_data_uri(bundled)
+            cand_uri = _image_to_data_uri(bundled)
+            if cand_uri:
+                cover_file_used = bundled
+                cover_uri = cand_uri
         if not douban_url:
             douban_url = curated["douban_url"]
 
@@ -913,20 +976,26 @@ def resolve_book_visual(
             except Exception:
                 pass
         if not cover_uri and cached_img.is_file() and cached_img.stat().st_size > 2000:
-            cover_file_used = cached_img
-            cover_uri = _image_to_data_uri(cached_img)
+            cand_uri = _image_to_data_uri(cached_img)
+            if cand_uri:
+                cover_file_used = cached_img
+                cover_uri = cand_uri
         if fetch_online and not cover_uri and explicit_cover_url:
             downloaded = cache_cover_from_url(explicit_cover_url, cache_dir=cache_dir, slug=slug)
             if downloaded and downloaded.is_file():
-                cover_file_used = downloaded
-                cover_uri = _image_to_data_uri(downloaded)
+                cand_uri = _image_to_data_uri(downloaded)
+                if cand_uri:
+                    cover_file_used = downloaded
+                    cover_uri = cand_uri
         if fetch_online and (not cover_uri or not douban_url or not cached_book_intro):
             fetched_img, fetched_douban, fetched_intro = _fetch_cover_and_douban_online(
                 key, author, cache_dir=cache_dir, slug=slug
             )
             if not cover_uri and fetched_img and fetched_img.is_file():
-                cover_file_used = fetched_img
-                cover_uri = _image_to_data_uri(fetched_img)
+                cand_uri = _image_to_data_uri(fetched_img)
+                if cand_uri:
+                    cover_file_used = fetched_img
+                    cover_uri = cand_uri
             if not douban_url and fetched_douban:
                 douban_url = fetched_douban
             if not cached_book_intro and fetched_intro:
