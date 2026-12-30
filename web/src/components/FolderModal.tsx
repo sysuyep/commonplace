@@ -62,7 +62,6 @@ export function FolderModal({
   };
 
   const isVault = sourceMode === "vault";
-  const canRestoreImmediately = isVault || Boolean(demoMode);
   const isBusy = saving || Boolean(restoringKey);
 
   return (
@@ -87,7 +86,7 @@ export function FolderModal({
               书库设置
             </h2>
             <p className="modal-desc">
-              配置本地阅读笔记文件夹，或管理已从书架移出的书目。
+              配置本地阅读笔记文件夹，或恢复已隐藏的书目。
             </p>
           </div>
           <button
@@ -154,10 +153,10 @@ export function FolderModal({
           </form>
 
           {ignoredEntries.length > 0 ? (
-            <section className="modal-ignored-section" aria-label={canRestoreImmediately ? "已隐藏书目管理" : "已移出书目管理"}>
+            <section className="modal-ignored-section" aria-label="已隐藏书目管理">
               <div className="modal-ignored-head">
                 <div className="modal-ignored-title">
-                  <span>{canRestoreImmediately ? "已隐藏书目" : "已移出书目"}</span>
+                  <span>已隐藏书目</span>
                   <span className="modal-ignored-count tabular">{ignoredEntries.length}</span>
                 </div>
                 {ignoredEntries.length > 1 ? (
@@ -169,18 +168,16 @@ export function FolderModal({
                   >
                     {restoringKey === "__all__"
                       ? "处理中..."
-                      : canRestoreImmediately
-                        ? "全部恢复"
-                        : "全部解除忽略"}
+                      : "全部恢复"}
                   </button>
                 ) : null}
               </div>
               <p className="modal-ignored-hint">
                 {isVault
-                  ? "隐藏仅影响书架展示，不改动本地笔记文件；恢复后立即重新显示。"
+                  ? "隐藏书目不会改动本地笔记文件。恢复后，书架会重新显示原有笔记。"
                   : demoMode
-                    ? "隐藏仅影响示例书房展示；恢复后立即重新显示。"
-                    : "移出后的书目在后续同步时不会自动重新导入；解除忽略后，下次同步可重新导入。"}
+                    ? "恢复显示会保留示例书房的现有内容。"
+                    : "隐藏期间会暂停同步该书。恢复后，书架会重新显示书库中保留的划线、对话和笔记。"}
               </p>
               <ul className="modal-ignored-list">
                 {ignoredEntries.map((entry) => {
@@ -189,7 +186,7 @@ export function FolderModal({
                   return (
                     <li key={rowKey} className="modal-ignored-item">
                       <div className="modal-ignored-meta">
-                        <span className="modal-ignored-book">《{entry.title}》</span>
+                        <span className="modal-ignored-book">《{entry.title || entry.external_id || entry.book_id}》</span>
                         {entry.author ? (
                           <span className="modal-ignored-author">{entry.author}</span>
                         ) : null}
@@ -200,7 +197,7 @@ export function FolderModal({
                         disabled={Boolean(restoringKey)}
                         onClick={() => void onRestoreEntry(entry)}
                       >
-                        {rowBusy ? "处理中..." : canRestoreImmediately ? "恢复显示" : "解除忽略"}
+                        {rowBusy ? "处理中..." : "恢复显示"}
                       </button>
                     </li>
                   );

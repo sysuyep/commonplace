@@ -20,7 +20,8 @@ async function requestJson(url, init) {
     parsed = null;
   }
   if (!resp.ok || !parsed?.ok) {
-    throw new Error(parsed?.error || `请求失败（状态码 ${resp.status}）`);
+    const reason = typeof parsed?.error === 'string' && parsed.error.trim();
+    throw new Error(reason || (resp.status === 403 ? '当前书库不允许此操作。' : `请求失败（状态码 ${resp.status}）`));
   }
   return parsed.data;
 }
@@ -93,7 +94,7 @@ function ChevronDownSvg() {
   );
 }
 
-function TrashSvg() {
+function HideSvg() {
   return h(
     'svg',
     {
@@ -106,7 +107,7 @@ function TrashSvg() {
       'aria-hidden': 'true',
     },
     h('path', {
-      d: 'M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6',
+      d: 'M4 12h16',
       strokeLinecap: 'round',
       strokeLinejoin: 'round',
     })
@@ -723,6 +724,7 @@ function RibbonShelfList({ books, useStack, showThemePill, onOpenBook, onRemoveB
             onOpenBook(book.id);
           },
           onKeyDown: (e) => {
+            if (e.target !== e.currentTarget) return;
             if (e.key === 'Enter' || e.key === ' ') {
               e.preventDefault();
               onOpenBook(book.id);
@@ -757,14 +759,14 @@ function RibbonShelfList({ books, useStack, showThemePill, onOpenBook, onRemoveB
           {
             type: 'button',
             className: 'ribbon-remove-btn',
-            title: '移出书架',
+            title: '移出书架，可随时恢复',
             'aria-label': `移出《${book.title}》`,
             onClick: (e) => {
               e.stopPropagation();
               onRemoveBook(book);
             },
           },
-          h(TrashSvg)
+          h(HideSvg)
         ),
         h(
           'div',
@@ -833,7 +835,6 @@ function FolderModal({
   if (!open) return null;
 
   const isVault = sourceMode === 'vault';
-  const canRestoreImmediately = isVault || Boolean(demoMode);
   const isBusy = saving || Boolean(restoringKey);
 
   const handleSubmit = async (event) => {
@@ -873,7 +874,7 @@ function FolderModal({
           h(
             'p',
             { className: 'modal-desc' },
-            '配置本地阅读笔记文件夹，或管理已从书架移出的书目。'
+            '配置本地阅读笔记文件夹，或恢复已隐藏的书目。'
           )
         ),
         h(
@@ -953,7 +954,7 @@ function FolderModal({
               'section',
               {
                 className: 'modal-ignored-section',
-                'aria-label': canRestoreImmediately ? '已隐藏书目管理' : '已移出书目管理',
+                'aria-label': '已隐藏书目管理',
               },
               h(
                 'div',
@@ -961,7 +962,7 @@ function FolderModal({
                 h(
                   'div',
                   { className: 'modal-ignored-title' },
-                  h('span', null, canRestoreImmediately ? '已隐藏书目' : '已移出书目'),
+                  h('span', null, '已隐藏书目'),
                   h('span', { className: 'modal-ignored-count tabular' }, ignoredEntries.length)
                 ),
                 ignoredEntries.length > 1
@@ -975,9 +976,7 @@ function FolderModal({
                       },
                       restoringKey === '__all__'
                         ? '处理中...'
-                        : canRestoreImmediately
-                          ? '全部恢复'
-                          : '全部解除忽略'
+                        : '全部恢复'
                     )
                   : null
               ),
@@ -985,10 +984,10 @@ function FolderModal({
                 'p',
                 { className: 'modal-ignored-hint' },
                 isVault
-                  ? '隐藏仅影响书架展示，不改动本地笔记文件；恢复后立即重新显示。'
+                  ? '隐藏书目不会改动本地笔记文件。恢复后，书架会重新显示原有笔记。'
                   : demoMode
-                    ? '隐藏仅影响示例书房展示；恢复后立即重新显示。'
-                    : '移出后的书目在后续同步时不会自动重新导入；解除忽略后，下次同步可重新导入。'
+                    ? '恢复显示会保留示例书房的现有内容。'
+                    : '隐藏期间会暂停同步该书。恢复后，书架会重新显示书库中保留的划线、对话和笔记。'
               ),
               h(
                 'ul',
@@ -1002,7 +1001,7 @@ function FolderModal({
                     h(
                       'div',
                       { className: 'modal-ignored-meta' },
-                      h('span', { className: 'modal-ignored-book' }, `《${entry.title}》`),
+                      h('span', { className: 'modal-ignored-book' }, `《${entry.title || entry.external_id || entry.book_id}》`),
                       entry.author
                         ? h('span', { className: 'modal-ignored-author' }, entry.author)
                         : null
@@ -1015,7 +1014,7 @@ function FolderModal({
                         disabled: Boolean(restoringKey),
                         onClick: () => void onRestoreEntry(entry),
                       },
-                      rowBusy ? '处理中...' : canRestoreImmediately ? '恢复显示' : '解除忽略'
+                      rowBusy ? '处理中...' : '恢复显示'
                     )
                   );
                 })
@@ -2342,6 +2341,20 @@ function ReadingGalleryApp({ cssText, icons = {} }) {
   const [folderError, setFolderError] = useState('');
   const [restoringKey, setRestoringKey] = useState('');
 
+  const [bookAction, setBookAction] = useState(null);
+  const actionDialog = useRef(null);
+  const [changingBook, setChangingBook] = useState(false);
+  const localLibrary = data?.source_mode === 'library' && data.demo_mode === false;
+  useEffect(() => {
+    const dlg = actionDialog.current;
+    if (!dlg) return;
+    if (bookAction) {
+      if (!dlg.open) dlg.showModal();
+    } else if (dlg.open) {
+      dlg.close();
+    }
+  }, [bookAction]);
+
   const [toast, setToast] = useState(null);
   const toastTimerRef = useRef(null);
 
@@ -2452,8 +2465,28 @@ function ReadingGalleryApp({ cssText, icons = {} }) {
     }
   };
 
-  const handleRemoveBook = async (book) => {
+  const confirmBookAction = async () => {
+    if (!bookAction || changingBook) return;
+    const { book, permanent } = bookAction;
+    setBookAction(null);
+    if ((permanent && !localLibrary) || !data?.books.includes(book)) {
+      showToast({ message: '书库已更改，请重新选择书目。' });
+      return;
+    }
+    setChangingBook(true);
     try {
+      if (permanent) {
+        const result = await requestJson(`${API_BASE}/delete-book`, {
+          method: 'POST',
+          body: JSON.stringify({ book_id: book.id, confirm: true }),
+        });
+        if (!result?.ok || result.deleted_book_id !== book.id) throw new Error('未能确认删除结果，请刷新书架。');
+        setActiveBookId(null);
+        setData(null);
+        showToast({ message: `已彻底删除《${book.title}》` });
+        await loadData(false);
+        return;
+      }
       const payload = await requestJson(`${API_BASE}/remove-book`, {
         method: 'POST',
         body: JSON.stringify({
@@ -2463,41 +2496,17 @@ function ReadingGalleryApp({ cssText, icons = {} }) {
         }),
       });
       applyPayload(payload);
-      const canRestoreImmediately = payload.source_mode === 'vault' || Boolean(payload.demo_mode);
-      showToast(
-        {
-          message: canRestoreImmediately
-            ? `已隐藏《${book.title}》（可在右上角书库设置中恢复）`
-            : `已移出《${book.title}》（可在右上角书库设置中解除忽略）`,
-          undoLabel: canRestoreImmediately ? '撤销' : '解除忽略',
-          onUndo: () => {
-            void (async () => {
-              try {
-                const restored = await requestJson(`${API_BASE}/restore-book`, {
-                  method: 'POST',
-                  body: JSON.stringify({
-                    book_id: book.id,
-                    title: book.title,
-                    external_id: book.external_book_id || '',
-                  }),
-                });
-                applyPayload(restored);
-                const restoredInstant = restored.source_mode === 'vault' || Boolean(restored.demo_mode);
-                showToast({
-                  message: restoredInstant
-                    ? `已恢复显示《${book.title}》`
-                    : `已解除《${book.title}》忽略，下次同步时可重新导入`,
-                });
-              } catch (err) {
-                showToast({ message: err instanceof Error ? err.message : '恢复失败' });
-              }
-            })();
-          },
-        },
-        5200
-      );
+      showToast({
+        message: `已隐藏《${book.title}》，可在书库设置中恢复。`,
+        undoLabel: '撤销',
+        onUndo: () => void handleRestoreIgnoredEntry({
+          book_id: book.id, title: book.title, external_id: book.external_book_id || '',
+        }),
+      }, 5200);
     } catch (err) {
-      showToast({ message: err instanceof Error ? err.message : '移出书目失败' });
+      showToast({ message: err instanceof Error ? err.message : '书目操作失败，请刷新书架后重试。' });
+    } finally {
+      setChangingBook(false);
     }
   };
 
@@ -2514,12 +2523,7 @@ function ReadingGalleryApp({ cssText, icons = {} }) {
         }),
       });
       applyPayload(payload);
-      const canRestoreImmediately = payload.source_mode === 'vault' || Boolean(payload.demo_mode);
-      showToast({
-        message: canRestoreImmediately
-          ? `已恢复显示《${entry.title}》`
-          : `已解除《${entry.title}》忽略，下次同步时可重新导入`,
-      });
+      showToast({ message: payload.message || '已解除该书的隐藏设置。' });
     } catch (err) {
       showToast({ message: err instanceof Error ? err.message : '恢复失败' });
     } finally {
@@ -2535,12 +2539,7 @@ function ReadingGalleryApp({ cssText, icons = {} }) {
         body: JSON.stringify({ all: true }),
       });
       applyPayload(payload);
-      const canRestoreImmediately = payload.source_mode === 'vault' || Boolean(payload.demo_mode);
-      showToast({
-        message: canRestoreImmediately
-          ? '已恢复全部隐藏书目'
-          : '已清空忽略名单，下次同步时可重新导入',
-      });
+      showToast({ message: payload.message || '已解除全部书目的隐藏设置。' });
     } catch (err) {
       showToast({ message: err instanceof Error ? err.message : '恢复失败' });
     } finally {
@@ -2581,9 +2580,7 @@ function ReadingGalleryApp({ cssText, icons = {} }) {
                   className: 'btn-secondary',
                   onClick: () => void handleRestoreAllIgnored(),
                 },
-                data?.source_mode === 'vault' || Boolean(data?.demo_mode)
-                  ? `恢复已隐藏（${ignoredCount}）`
-                  : `清空忽略名单（${ignoredCount}）`
+                `恢复已隐藏书目（${ignoredCount}）`
               )
             : null
         )
@@ -2788,7 +2785,7 @@ function ReadingGalleryApp({ cssText, icons = {} }) {
             useStack,
             showThemePill: effectiveTheme === 'all',
             onOpenBook: handleOpenBook,
-            onRemoveBook: (bk) => void handleRemoveBook(bk),
+            onRemoveBook: (bk) => !changingBook && setBookAction({ book: bk, permanent: false }),
           })
     );
   };
@@ -2819,6 +2816,10 @@ function ReadingGalleryApp({ cssText, icons = {} }) {
         h(
           'div',
           { className: 'reader-source-links' },
+          localLibrary ? h('button', {
+            type: 'button', className: 'delete-book-link', disabled: changingBook,
+            onClick: () => setBookAction({ book, permanent: true }),
+          }, '彻底删除') : null,
           book.weread_url
             ? h(
                 'a',
@@ -3224,8 +3225,8 @@ function ReadingGalleryApp({ cssText, icons = {} }) {
               {
                 type: 'button',
                 className: 'source-trigger',
-                title: '书库设置与已移出书目管理',
-                'aria-label': '书库设置与已移出书目管理',
+                title: '书库设置与已隐藏书目管理',
+                'aria-label': '书库设置与已隐藏书目管理',
                 onClick: () => {
                   setFolderError('');
                   setFolderModalOpen(true);
@@ -3289,6 +3290,23 @@ function ReadingGalleryApp({ cssText, icons = {} }) {
                 : renderExtended()
       )
     ),
+    h('dialog', {
+      ref: actionDialog, className: 'book-action-dialog', 'aria-labelledby': 'book-action-title',
+      'aria-describedby': 'book-action-description', onCancel: () => setBookAction(null),
+    }, bookAction && h(React.Fragment, null,
+      h('h2', { className: 'modal-title', id: 'book-action-title' },
+        `${bookAction.permanent ? '彻底删除' : '移出书架'}《${bookAction.book.title}》？`),
+      h('p', { className: 'modal-desc', id: 'book-action-description' }, bookAction.permanent
+        ? '将永久删除该书及其划线、语境、对话、整理笔记、思考主线、灵感和跨书关联，无法恢复。专题卡、圆桌记录、年度回顾和笔记文件会保留。'
+        : '移出只会隐藏书目，原有划线、对话和笔记均完整保留。可随时在书库设置中恢复显示。'),
+      h('div', { className: 'book-action-buttons' },
+        h('button', { type: 'button', className: 'btn-secondary', onClick: () => setBookAction(null) }, '取消'),
+        h('button', {
+          type: 'button', className: bookAction.permanent ? 'btn-primary is-danger' : 'btn-primary',
+          disabled: changingBook, onClick: () => void confirmBookAction(),
+        }, bookAction.permanent ? '确认彻底删除' : '移出书架')
+      )
+    )),
     h(FolderModal, {
       open: folderModalOpen,
       currentVaultDir: data?.vault_dir ?? '',

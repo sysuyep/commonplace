@@ -14,6 +14,7 @@ SRC_DIR = REPO_ROOT / "src"
 if SRC_DIR.is_dir() and str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from commonplace import config as app_config  # noqa: E402
 from commonplace.config import (  # noqa: E402
     add_ignored_book,
     clear_ignored_books,
@@ -46,9 +47,7 @@ def _find_repo_book(
     eid = str(external_id or "").strip()
     title_key = normalize_ignored_title(title).casefold()
     if bid:
-        found = repo.get_book(bid)
-        if found:
-            return found
+        return repo.get_book(bid)
     if not (eid or title_key):
         return None
     for summary in repo.list_books():
@@ -170,7 +169,7 @@ def _handle_remove_book(
                 "title": str(found.get("title_clean") or found.get("title") or raw_title),
                 "author": str(found.get("author") or ""),
                 "source_mode": "library",
-                "deleted_from_db": True,
+                "deleted_from_db": False,
             }
             add_ignored_book(
                 paths,
@@ -180,7 +179,6 @@ def _handle_remove_book(
                 author=removed_info["author"],
                 source_mode="library",
             )
-            repo.delete_book(found["id"])
             payload = _load_payload(home_override, fetch_online=False)
             return {"ok": True, "data": {**payload, "removed": removed_info}}
         has_real_books = bool(repo.list_books())
@@ -263,34 +261,72 @@ def _handle_restore_book(
     ):
         return {"ok": False, "status": 400, "error": "请提供 book_id、title、external_id 或传入 --all。"}
 
-    if in_demo_mode:
-        demo_paths = get_app_paths(home_override, demo=True)
-        if restore_all:
-            clear_ignored_books(demo_paths)
-        else:
-            remove_ignored_book(
-                demo_paths,
-                external_id=external_id,
-                title=title,
-                book_id=book_id,
-            )
-        if demo_paths.db_file.is_file():
-            demo_repo = LibraryRepository(Database(demo_paths.db_file))
-            if len(demo_repo.list_books()) < 5:
-                seed_demo_library(demo_repo, force_reset=True)
+    target = get_app_paths(home_override, demo=True) if in_demo_mode else paths
+    restore = getattr(app_config, "restore_books", None)
+    if restore is not None:
+        result = restore(target, book_id=book_id, title=title, external_id=external_id, restore_all=restore_all)
     else:
-        if restore_all:
-            clear_ignored_books(paths)
-        else:
-            remove_ignored_book(
-                paths,
-                external_id=external_id,
-                title=title,
-                book_id=book_id,
-            )
-
+        before = app_config.get_ignored_books(target)
+        after = clear_ignored_books(target) if restore_all else remove_ignored_book(
+            target, book_id=book_id, title=title, external_id=external_id,
+        )
+        count = len(before["entries"]) - len(after["entries"])
+        result = {"restored_count": count,
+                  "message": f"已解除 {count} 本书的隐藏设置。" if count else "未找到匹配的隐藏书目。"}
     payload = _load_payload(home_override, fetch_online=False)
-    return {"ok": True, "data": payload}
+    return {"ok": True, "data": {**result, **payload}}
+
+
+def _delete_from_legacy_library(repo: LibraryRepository, book_id: str, *, confirm: bool) -> dict[str, int]:
+    """旧书库没有独立的彻底删除方法。在同一事务内统计影响范围并清理检索记录。"""
+    if confirm is not True:
+        raise ValueError("彻底删除前请再次确认。")
+    with repo.db.transaction() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if not conn.execute("SELECT 1 FROM books WHERE id = ?", (book_id,)).fetchone():
+            return {}
+        counts = {"books": 1, "weread_review_checkpoints": 0}
+        for table in ("chapters", "evidence_items", "context_blocks", "synthesis_threads",
+                      "dialogue_sessions", "idea_sparks", "evidence_fts", "threads_fts"):
+            counts[table] = conn.execute(
+                f"SELECT COUNT(*) FROM {table} WHERE book_id = ?", (book_id,)
+            ).fetchone()[0]
+        counts["dialogue_turns"] = conn.execute(
+            "SELECT COUNT(*) FROM dialogue_turns WHERE session_id IN "
+            "(SELECT id FROM dialogue_sessions WHERE book_id = ?)", (book_id,)
+        ).fetchone()[0]
+        counts["cross_links"] = conn.execute(
+            "SELECT COUNT(*) FROM cross_links WHERE source_book_id = ? OR target_book_id = ?",
+            (book_id, book_id),
+        ).fetchone()[0]
+        conn.execute("DELETE FROM evidence_fts WHERE book_id = ?", (book_id,))
+        conn.execute("DELETE FROM threads_fts WHERE book_id = ?", (book_id,))
+        conn.execute("DELETE FROM books WHERE id = ?", (book_id,))
+        return counts
+
+
+def _handle_delete_book(home_override: str | None, *, book_id: str, confirm: bool = False) -> dict[str, Any]:
+    if confirm is not True:
+        return {"ok": False, "status": 400,
+                "error": "彻底删除将永久删除该书及其划线、语境、对话、整理笔记、思考主线、灵感和跨书关联，无法恢复。请再次确认。"}
+    bid = book_id.strip()
+    if not bid:
+        return {"ok": False, "status": 400, "error": "请选择要彻底删除的书目。"}
+    paths = get_app_paths(home_override, demo=False)
+    vault = str((load_app_config(paths).get("exporters") or {}).get("obsidian_vault") or "").strip()
+    if (vault and Path(vault).expanduser().is_dir()) or not paths.db_file.is_file():
+        return {"ok": False, "status": 403, "error": "仅可彻底删除本地书库中的书目。"}
+    repo = LibraryRepository(Database(paths.db_file))
+    if not repo.list_books():
+        return {"ok": False, "status": 403, "error": "仅可彻底删除本地书库中的书目。"}
+    delete = getattr(repo, "permanently_delete_book", None)
+    counts = delete(bid, confirm=True) if delete else _delete_from_legacy_library(repo, bid, confirm=True)
+    if not counts:
+        return {"ok": False, "status": 404, "error": "书籍不存在。"}
+    return {"ok": True, "data": {
+        "ok": True, "deleted_book_id": bid, "deleted_counts": counts,
+        "message": "已彻底删除该书、划线、语境、对话、思考主线、灵感与跨书关联。专题卡、圆桌记录、年度回顾和笔记文件均保留。",
+    }}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -308,6 +344,10 @@ def main(argv: list[str] | None = None) -> int:
     p_remove.add_argument("--book-id", default="")
     p_remove.add_argument("--title", default="")
     p_remove.add_argument("--external-id", default="")
+
+    p_delete = sub.add_parser("delete-book", allow_abbrev=False)
+    p_delete.add_argument("--book-id", default="")
+    p_delete.add_argument("--confirm", action="store_true")
 
     p_restore = sub.add_parser("restore-book")
     p_restore.add_argument("--book-id", default="")
@@ -352,6 +392,11 @@ def main(argv: list[str] | None = None) -> int:
                 title=args.title,
                 external_id=args.external_id,
             )
+            sys.stdout.write(json.dumps(res, ensure_ascii=False))
+            return 0
+
+        if args.cmd == "delete-book":
+            res = _handle_delete_book(home_override, book_id=args.book_id, confirm=args.confirm)
             sys.stdout.write(json.dumps(res, ensure_ascii=False))
             return 0
 

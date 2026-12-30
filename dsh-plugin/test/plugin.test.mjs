@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 
@@ -21,7 +22,8 @@ import { registerPlugin } from '../scripts/register-dsh.mjs';
 const execFileAsync = promisify(execFile);
 const PLUGIN_DIR = path.resolve(import.meta.dirname, '..');
 const REPO_ROOT = path.resolve(PLUGIN_DIR, '..');
-const VENV_PYTHON = path.resolve(REPO_ROOT, '.venv', 'bin', 'python');
+const localPython = path.resolve(REPO_ROOT, '.venv', 'bin', 'python');
+const VENV_PYTHON = existsSync(localPython) ? localPython : 'python3';
 
 function createMockCordisCtx() {
   const routes = new Map();
@@ -93,6 +95,7 @@ test('DSH host plugin apply(), routes, folder switch, standalone HTML, and tool 
     assert.ok(routes.has('/api/reading-gallery/folder'));
     assert.ok(routes.has('/api/reading-gallery/remove-book'));
     assert.ok(routes.has('/api/reading-gallery/restore-book'));
+    assert.ok(routes.has('/api/reading-gallery/delete-book'));
     assert.ok(routes.has('/api/reading-gallery/standalone.html'));
     assert.ok(tools.has('reading_gallery'));
     assert.equal(skillProviders.length, 1);
@@ -297,19 +300,80 @@ for spec in json.loads(sys.argv[2]):
   await execFileAsync(VENV_PYTHON, ['-c', pyCode, tmpHome, JSON.stringify(booksSpec)]);
 }
 
-async function countBooksInIsolatedDb(tmpHome) {
+async function libraryRows(home, { seed = false, demo = false } = {}) {
   const pyCode = `
-import sys
-sys.path.insert(0, ${JSON.stringify(path.resolve(PLUGIN_DIR, '..', 'src'))})
+import json, sys
+sys.path.insert(0, ${JSON.stringify(path.resolve(REPO_ROOT, 'src'))})
 from commonplace.config import get_app_paths
 from commonplace.storage import Database, LibraryRepository
-paths = get_app_paths(sys.argv[1], demo=False)
-repo = LibraryRepository(Database(paths.db_file))
-print(len(repo.list_books()))
+repo = LibraryRepository(Database(get_app_paths(sys.argv[1], demo=sys.argv[3] == 'true').db_file))
+if sys.argv[2] == 'true':
+    bid = 'lib_b2'
+    repo.replace_chapters(bid, [{"title": "第一章"}])
+    eid = repo.get_evidence_by_book(bid)[0]["id"]
+    repo.add_context_block(book_id=bid, evidence_id=eid, context_level="L2", content_text="虚构语境")
+    repo.replace_threads(bid, [{"title": "讨论线索", "evidence_ids": [eid], "prose_markdown": "整理笔记"}])
+    sid = repo.create_dialogue_session(bid, [])["id"]
+    for role in ("user", "assistant"):
+        repo.add_dialogue_turn(session_id=sid, topic_idx=0, role=role, stage="clarify",
+                               content="虚构对话" + role, cited_evidence_ids=[eid])
+    repo.add_idea_spark(book_id=bid, session_id=sid, content="虚构灵感")
+    repo.upsert_cross_link({"source_book_id": "lib_b1", "target_book_id": bid, "rationale": "共同问题"})
+tables = ("books", "chapters", "evidence_items", "context_blocks", "synthesis_threads", "dialogue_sessions",
+          "dialogue_turns", "idea_sparks", "cross_links", "evidence_fts", "threads_fts")
+with repo.db.transaction() as conn:
+    print(json.dumps({t: [dict(row) for row in conn.execute(f"SELECT * FROM {t} ORDER BY rowid")] for t in tables}))
 `;
-  const { stdout } = await execFileAsync(VENV_PYTHON, ['-c', pyCode, tmpHome]);
-  return Number(stdout.trim());
+  const { stdout } = await execFileAsync(VENV_PYTHON, ['-c', pyCode, home, String(seed), String(demo)]);
+  return JSON.parse(stdout);
 }
+
+function post(routes, action, body) {
+  const endpoint = '/api/reading-gallery/' + action;
+  return routes.get(endpoint).fetch(new Request('http://localhost' + endpoint, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  }));
+}
+
+test('permanent deletion requires a boolean confirmation and the exact local book id', async () => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-rg-delete-'));
+  const { ctx, routes, cleanups } = createMockCordisCtx();
+  try {
+    await apply(ctx, { home });
+    const demo = await (await routes.get('/api/reading-gallery/data').fetch(new Request('http://localhost/'))).json();
+    assert.equal((await post(routes, 'delete-book', { book_id: demo.data.books[0].id, confirm: true })).status, 403);
+    await seedIsolatedLibraryDb(home, [{ id: 'lib_b1', title: '保留书目' }, { id: 'lib_b2', title: '待删除书目' }]);
+    const before = await libraryRows(home, { seed: true });
+    for (const confirm of [undefined, false, 'false', 'true', 1, null]) {
+      const rejected = await post(routes, 'delete-book', { book_id: 'lib_b2', confirm });
+      assert.equal(rejected.status, 400);
+      assert.match((await rejected.json()).error, /无法恢复/);
+    }
+    const { stdout } = await execFileAsync(VENV_PYTHON, [
+      path.join(PLUGIN_DIR, 'bridge.py'), '--home', home, 'delete-book', '--book-id', 'lib_b2',
+    ]);
+    assert.equal(JSON.parse(stdout).status, 400);
+    assert.equal((await post(routes, 'delete-book', { title: '待删除书目', confirm: true })).status, 400);
+    assert.equal((await post(routes, 'delete-book', { book_id: 'missing', title: '待删除书目', confirm: true })).status, 404);
+    assert.deepEqual(await libraryRows(home), before);
+    const deleted = await post(routes, 'delete-book', { book_id: 'lib_b2', confirm: true });
+    assert.equal(deleted.status, 200);
+    const { data } = await deleted.json();
+    assert.equal(data.deleted_book_id, 'lib_b2');
+    const after = await libraryRows(home);
+    for (const [table, rows] of Object.entries(before)) {
+      const kept = rows.filter((row) => (table === 'books' ? row.id : row.book_id) === 'lib_b1');
+      assert.ok(rows.length > kept.length, table);
+      assert.deepEqual(after[table], kept, table);
+      assert.equal(data.deleted_counts[table], rows.length - kept.length, table);
+    }
+    const refreshed = await (await routes.get('/api/reading-gallery/data').fetch(new Request('http://localhost/'))).json();
+    assert.deepEqual(refreshed.data.books.map((b) => b.id), ['lib_b1']);
+  } finally {
+    for (const dispose of cleanups) dispose();
+    await fs.rm(home, { recursive: true, force: true });
+  }
+});
 
 test('DSH remove-book and restore-book work in both library mode and vault mode', async () => {
   const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-rg-rm-'));
@@ -339,7 +403,9 @@ test('DSH remove-book and restore-book work in both library mode and vault mode'
     const folderRoute = routes.get('/api/reading-gallery/folder');
     const tool = tools.get('reading_gallery');
 
-    // 1. Library mode: remove deletes from SQLite and records ignored_books
+    // Hiding must never modify a book or its dependent rows.
+    const before = await libraryRows(tmpHome, { seed: true });
+    for (const rows of Object.values(before)) assert.ok(rows.length);
     const initial = await (await getRoute.fetch(new Request('http://localhost/api/reading-gallery/data'))).json();
     assert.equal(initial.data.demo_mode, false);
     assert.equal(initial.data.books.length, 2);
@@ -354,12 +420,14 @@ test('DSH remove-book and restore-book work in both library mode and vault mode'
     assert.equal(remResp.status, 200);
     const remBody = await remResp.json();
     assert.equal(remBody.ok, true);
-    assert.equal(remBody.data.removed.deleted_from_db, true);
+    assert.deepEqual(await libraryRows(tmpHome), before, "Hiding changed the database");
+    assert.equal(remBody.data.removed.deleted_from_db, false);
     assert.equal(remBody.data.books.length, 1);
     assert.equal(remBody.data.books[0].id, 'lib_b1');
     assert.ok(remBody.data.ignored_books.external_ids.includes('wr_002'));
     assert.ok(remBody.data.ignored_books.titles.includes('待移出书目'));
-    assert.equal(await countBooksInIsolatedDb(tmpHome), 1);
+    const reload = await (await getRoute.fetch(new Request('http://localhost/?refresh=1'))).json();
+    assert.deepEqual(reload.data.books.map((b) => b.id), ['lib_b1']);
 
     const resResp = await restoreRoute.fetch(
       new Request('http://localhost/api/reading-gallery/restore-book', {
@@ -370,6 +438,9 @@ test('DSH remove-book and restore-book work in both library mode and vault mode'
     );
     assert.equal(resResp.status, 200);
     const resBody = await resResp.json();
+    assert.equal(resBody.data.restored_count, 1);
+    assert.deepEqual(resBody.data.books, initial.data.books);
+    assert.deepEqual(await libraryRows(tmpHome), before);
     assert.deepEqual(resBody.data.ignored_books.external_ids, []);
     assert.deepEqual(resBody.data.ignored_books.titles, []);
 
@@ -384,6 +455,8 @@ test('DSH remove-book and restore-book work in both library mode and vault mode'
       )
     ).json();
     assert.equal(sw.data.books.length, 2);
+    assert.equal((await post(routes, 'delete-book', { book_id: 'lib_b2', confirm: true })).status, 403);
+    assert.deepEqual(await libraryRows(tmpHome), before);
     const semco = sw.data.books.find((b) => b.title === '塞氏企业');
     assert.ok(semco);
 
@@ -540,6 +613,7 @@ test('DSH remove-book rejects nonexistent book_id with 404 without blanking shel
 
     // 2. 示例书房中移出 1 册再恢复，必须重新展示全部 5 册
     const firstDemo = afterMissing.data.books[0];
+    const beforeDemo = await libraryRows(tmpHome, { demo: true });
     const demoRemResp = await removeRoute.fetch(
       new Request('http://localhost/api/reading-gallery/remove-book', {
         method: 'POST',
@@ -571,6 +645,7 @@ test('DSH remove-book rejects nonexistent book_id with 404 without blanking shel
     assert.equal(demoRestoreResp.status, 200);
     const demoRestoreBody = await demoRestoreResp.json();
     assert.equal(demoRestoreBody.data.books.length, 5);
+    assert.deepEqual(await libraryRows(tmpHome, { demo: true }), beforeDemo);
     assert.equal(demoRestoreBody.data.ignored_books.entries.length, 0);
 
     // 3. 通过工具仅按 title 预写忽略规则（无 book_id）时，不应把示例书房变成 0 册空书架
@@ -616,5 +691,30 @@ test('resolveHomeDir ignores cache-only .commonplace when .reading-synthesis has
     if (prevC !== undefined) process.env.COMMONPLACE_HOME = prevC;
     if (prevR !== undefined) process.env.READING_SYNTHESIS_HOME = prevR;
     await fs.rm(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test('restoring a partial demo library never reseeds it', async () => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-rg-partial-'));
+  const { ctx, routes, cleanups } = createMockCordisCtx();
+  try {
+    await apply(ctx, { home });
+    await routes.get('/api/reading-gallery/data').fetch(new Request('http://localhost/'));
+    await execFileAsync(VENV_PYTHON, ['-c', `
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as conn:
+    conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("DELETE FROM books WHERE id = (SELECT id FROM books LIMIT 1)")
+`, path.join(home, 'demo', 'library.db')]);
+    const before = await libraryRows(home, { demo: true });
+    const book_id = before.books[0].id;
+    assert.equal((await post(routes, 'remove-book', { book_id })).status, 200);
+    const restored = await post(routes, 'restore-book', { book_id });
+    assert.equal(restored.status, 200);
+    assert.equal((await restored.json()).data.books.length, 4);
+    assert.deepEqual(await libraryRows(home, { demo: true }), before);
+  } finally {
+    for (const dispose of cleanups) dispose();
+    await fs.rm(home, { recursive: true, force: true });
   }
 });

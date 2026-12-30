@@ -8,6 +8,7 @@ import {
   GalleryLineageNode,
   GalleryPayload,
   getGallery,
+  permanentlyDeleteBook,
   removeGalleryBook,
   restoreGalleryBook,
   setGalleryFolder,
@@ -698,6 +699,7 @@ function RibbonShelfList({
             onOpenBook(book.id);
           }}
           onKeyDown={(e) => {
+            if (e.target !== e.currentTarget) return;
             if (e.key === "Enter" || e.key === " ") {
               e.preventDefault();
               onOpenBook(book.id);
@@ -736,7 +738,7 @@ function RibbonShelfList({
           <button
             type="button"
             className="ribbon-remove-btn"
-            title="移出书架"
+            title="移出书架，可随时恢复"
             aria-label={`移出《${book.title}》`}
             onClick={(e) => {
               e.stopPropagation();
@@ -753,7 +755,7 @@ function RibbonShelfList({
               aria-hidden="true"
             >
               <path
-                d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6"
+                d="M4 12h16"
                 strokeLinecap="round"
                 strokeLinejoin="round"
               />
@@ -2066,6 +2068,20 @@ export function App() {
   const [folderError, setFolderError] = useState("");
   const [restoringKey, setRestoringKey] = useState("");
 
+  const [bookAction, setBookAction] = useState<{ book: GalleryBook; permanent: boolean } | null>(null);
+  const actionDialog = useRef<HTMLDialogElement>(null);
+  const [changingBook, setChangingBook] = useState(false);
+  const localLibrary = data?.source_mode === "library" && data.demo_mode === false;
+  useEffect(() => {
+    const dlg = actionDialog.current;
+    if (!dlg) return;
+    if (bookAction) {
+      if (!dlg.open) dlg.showModal();
+    } else if (dlg.open) {
+      dlg.close();
+    }
+  }, [bookAction]);
+
   const [toast, setToast] = useState<ToastState | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -2179,50 +2195,42 @@ export function App() {
     }
   };
 
-  const handleRemoveBook = async (book: GalleryBook) => {
+  const confirmBookAction = async () => {
+    if (!bookAction || changingBook) return;
+    const { book, permanent } = bookAction;
+    setBookAction(null);
+    if ((permanent && !localLibrary) || !data?.books.includes(book)) {
+      showToast({ message: "书库已更改，请重新选择书目。" });
+      return;
+    }
+    setChangingBook(true);
     try {
+      if (permanent) {
+        const result = await permanentlyDeleteBook(book.id, true);
+        if (!result?.ok || result.deleted_book_id !== book.id) throw new Error("未能确认删除结果，请刷新书架。");
+        setActiveBookId(null);
+        setData(null);
+        showToast({ message: `已彻底删除《${book.title}》` });
+        await loadData(false);
+        return;
+      }
       const payload = await removeGalleryBook({
         bookId: book.id,
         title: book.title,
         externalId: book.external_book_id || "",
       });
       applyPayload(payload);
-      const canRestoreImmediately = payload.source_mode === "vault" || Boolean(payload.demo_mode);
-      showToast(
-        {
-          message: canRestoreImmediately
-            ? `已隐藏《${book.title}》（可在右上角书库设置中恢复）`
-            : `已移出《${book.title}》（可在右上角书库设置中解除忽略）`,
-          undoLabel: canRestoreImmediately ? "撤销" : "解除忽略",
-          onUndo: () => {
-            void (async () => {
-              try {
-                const restored = await restoreGalleryBook({
-                  bookId: book.id,
-                  title: book.title,
-                  externalId: book.external_book_id || "",
-                });
-                applyPayload(restored);
-                const restoredInstant = restored.source_mode === "vault" || Boolean(restored.demo_mode);
-                showToast({
-                  message: restoredInstant
-                    ? `已恢复显示《${book.title}》`
-                    : `已解除《${book.title}》忽略，下次同步时可重新导入`,
-                });
-              } catch (err) {
-                showToast({
-                  message: err instanceof Error ? err.message : "恢复失败",
-                });
-              }
-            })();
-          },
-        },
-        5200
-      );
-    } catch (err) {
       showToast({
-        message: err instanceof Error ? err.message : "移出书目失败",
-      });
+        message: `已隐藏《${book.title}》，可在书库设置中恢复。`,
+        undoLabel: "撤销",
+        onUndo: () => void handleRestoreIgnoredEntry({
+          book_id: book.id, title: book.title, external_id: book.external_book_id || "",
+        }),
+      }, 5200);
+    } catch (err) {
+      showToast({ message: err instanceof Error ? err.message : "书目操作失败，请刷新书架后重试。" });
+    } finally {
+      setChangingBook(false);
     }
   };
 
@@ -2240,12 +2248,7 @@ export function App() {
         externalId: entry.external_id,
       });
       applyPayload(payload);
-      const canRestoreImmediately = payload.source_mode === "vault" || Boolean(payload.demo_mode);
-      showToast({
-        message: canRestoreImmediately
-          ? `已恢复显示《${entry.title}》`
-          : `已解除《${entry.title}》忽略，下次同步时可重新导入`,
-      });
+      showToast({ message: payload.message || "已解除该书的隐藏设置。" });
     } catch (err) {
       showToast({
         message: err instanceof Error ? err.message : "恢复失败",
@@ -2260,12 +2263,7 @@ export function App() {
     try {
       const payload = await restoreGalleryBook({ all: true });
       applyPayload(payload);
-      const canRestoreImmediately = payload.source_mode === "vault" || Boolean(payload.demo_mode);
-      showToast({
-        message: canRestoreImmediately
-          ? "已恢复全部隐藏书目"
-          : "已清空忽略名单，下次同步时可重新导入",
-      });
+      showToast({ message: payload.message || "已解除全部书目的隐藏设置。" });
     } catch (err) {
       showToast({
         message: err instanceof Error ? err.message : "恢复失败",
@@ -2303,9 +2301,7 @@ export function App() {
                 className="btn-secondary"
                 onClick={() => void handleRestoreAllIgnored()}
               >
-                {data?.source_mode === "vault" || Boolean(data?.demo_mode)
-                  ? `恢复已隐藏（${ignoredCount}）`
-                  : `清空忽略名单（${ignoredCount}）`}
+                {`恢复已隐藏书目（${ignoredCount}）`}
               </button>
             ) : null}
           </div>
@@ -2479,7 +2475,7 @@ export function App() {
             useStack={useStack}
             showThemePill={effectiveTheme === "all"}
             onOpenBook={handleOpenBook}
-            onRemoveBook={(bk) => void handleRemoveBook(bk)}
+            onRemoveBook={(bk) => !changingBook && setBookAction({ book: bk, permanent: false })}
           />
         )}
       </div>
@@ -2505,6 +2501,12 @@ export function App() {
             ← 返回书架
           </button>
           <div className="reader-source-links">
+            {localLibrary && (
+              <button type="button" className="delete-book-link" disabled={changingBook}
+                onClick={() => setBookAction({ book, permanent: true })}>
+                彻底删除
+              </button>
+            )}
             {book.weread_url ? (
               <a
                 className="platform-btn is-weread is-compact"
@@ -2905,8 +2907,8 @@ export function App() {
             <button
               type="button"
               className="source-trigger"
-              title="书库设置与已移出书目管理"
-              aria-label="书库设置与已移出书目管理"
+              title="书库设置与已隐藏书目管理"
+              aria-label="书库设置与已隐藏书目管理"
               onClick={() => {
                 setFolderError("");
                 setFolderModalOpen(true);
@@ -2989,6 +2991,29 @@ export function App() {
           renderExtended()
         )}
       </main>
+
+      <dialog ref={actionDialog} className="book-action-dialog" aria-labelledby="book-action-title"
+        aria-describedby="book-action-description" onCancel={() => setBookAction(null)}>
+        {bookAction && (
+          <>
+            <h2 className="modal-title" id="book-action-title">
+              {bookAction.permanent ? "彻底删除" : "移出书架"}《{bookAction.book.title}》？
+            </h2>
+            <p className="modal-desc" id="book-action-description">
+              {bookAction.permanent
+                ? "将永久删除该书及其划线、语境、对话、整理笔记、思考主线、灵感和跨书关联，无法恢复。专题卡、圆桌记录、年度回顾和笔记文件会保留。"
+                : "移出只会隐藏书目，原有划线、对话和笔记均完整保留。可随时在书库设置中恢复显示。"}
+            </p>
+            <div className="book-action-buttons">
+              <button type="button" className="btn-secondary" onClick={() => setBookAction(null)}>取消</button>
+              <button type="button" className={bookAction.permanent ? "btn-primary is-danger" : "btn-primary"}
+                disabled={changingBook} onClick={() => void confirmBookAction()}>
+                {bookAction.permanent ? "确认彻底删除" : "移出书架"}
+              </button>
+            </div>
+          </>
+        )}
+      </dialog>
 
       <FolderModal
         open={folderModalOpen}

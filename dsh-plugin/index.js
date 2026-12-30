@@ -383,6 +383,17 @@ export function createReadingGalleryBridge(config = {}) {
     return data;
   }
 
+  async function deleteBook({ bookId, confirm } = {}, { signal } = {}) {
+    if (confirm !== true) {
+      throw fail('彻底删除将永久删除该书及其划线、语境、对话、整理笔记、思考主线、灵感和跨书关联，无法恢复。请再次确认。', 400);
+    }
+    if (typeof bookId !== 'string' || !bookId.trim()) throw fail('请选择要彻底删除的书目。', 400);
+    const result = await runBridge(['delete-book', '--book-id=' + bookId.trim(), '--confirm'], { signal });
+    cachedPayload = null;
+    cachedStamp = null;
+    return result;
+  }
+
   async function restoreBook(
     { bookId = '', title = '', externalId = '', all = false } = {},
     { signal } = {}
@@ -390,7 +401,7 @@ export function createReadingGalleryBridge(config = {}) {
     const bid = String(bookId ?? '').trim();
     const rawTitle = String(title ?? '').trim();
     const eid = String(externalId ?? '').trim();
-    const restoreAll = Boolean(all);
+    const restoreAll = all === true;
     if (!restoreAll && !bid && !rawTitle && !eid) {
       throw fail('请提供 book_id、title、external_id 或设置 all=true', 400);
     }
@@ -421,6 +432,7 @@ export function createReadingGalleryBridge(config = {}) {
     getGallery,
     setFolder,
     removeBook,
+    deleteBook,
     restoreBook,
     renderStandaloneHtml,
     writeStandaloneHtml,
@@ -498,13 +510,18 @@ export async function apply(ctx, config = {}) {
     });
   });
 
+  registerRoute('delete-book', ['POST'], async (request) => {
+    const body = await readJsonBody(request);
+    return bridge.deleteBook({ bookId: body?.book_id, confirm: body?.confirm });
+  });
+
   registerRoute('restore-book', ['POST'], async (request) => {
     const body = await readJsonBody(request);
     return bridge.restoreBook({
       bookId: body.book_id ?? '',
       title: body.title ?? '',
       externalId: body.external_id ?? '',
-      all: Boolean(body.all),
+      all: body.all === true,
     });
   });
 
