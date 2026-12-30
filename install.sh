@@ -89,7 +89,8 @@ else
 from commonplace.config import migrate_legacy_home
 res = migrate_legacy_home()
 if res.get("migrated"):
-    print(f"[数据迁移] 已将旧版 ~/.reading-synthesis 无损迁移至 ~/.commonplace（书目 {res.get(\"book_count\", 0)} 册，旧目录已保留作备份）")
+    book_count = res.get("book_count", 0)
+    print(f"[数据迁移] 已将旧版 ~/.reading-synthesis 无损迁移至 ~/.commonplace（书目 {book_count} 册，旧目录已保留作备份）")
 '
   fi
   case ":${PATH}:" in
