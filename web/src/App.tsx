@@ -75,6 +75,26 @@ function LampLogo({ size = 26 }: { size?: number }) {
   );
 }
 
+function SettingsSvg() {
+  return (
+    <svg
+      className="source-trigger-icon"
+      width="15"
+      height="15"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.85"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="12" r="3" />
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+    </svg>
+  );
+}
+
 /* 从书目提取年份与月份（兼容 read_date 回退） */
 function extractBookYear(book: GalleryBook): string {
   if (book.year && /^\d{4}$/.test(book.year)) return book.year;
@@ -2273,6 +2293,7 @@ export function App() {
   const [bookAction, setBookAction] = useState<{ book: GalleryBook; permanent: boolean } | null>(null);
   const actionDialog = useRef<HTMLDialogElement>(null);
   const [changingBook, setChangingBook] = useState(false);
+  const changingBookRef = useRef(false);
   const localLibrary = data?.source_mode === "library" && data.demo_mode === false;
   useEffect(() => {
     const dlg = actionDialog.current;
@@ -2408,13 +2429,14 @@ export function App() {
   };
 
   const confirmBookAction = async () => {
-    if (!bookAction || changingBook) return;
+    if (!bookAction || changingBookRef.current || changingBook) return;
     const { book, permanent } = bookAction;
-    setBookAction(null);
     if ((permanent && !localLibrary) || !data?.books.includes(book)) {
+      setBookAction(null);
       showToast({ message: "书库已更改，请重新选择书目。" });
       return;
     }
+    changingBookRef.current = true;
     setChangingBook(true);
     try {
       if (permanent) {
@@ -2422,6 +2444,7 @@ export function App() {
         if (!result?.ok || result.deleted_book_id !== book.id) throw new Error("未能确认删除结果，请刷新书架。");
         setActiveBookId(null);
         setData(null);
+        setBookAction(null);
         showToast({ message: `已彻底删除《${book.title}》` });
         await loadData(false);
         return;
@@ -2432,16 +2455,19 @@ export function App() {
         externalId: book.external_book_id || "",
       });
       applyPayload(payload);
+      setBookAction(null);
       showToast({
-        message: `已隐藏《${book.title}》，可在书库设置中恢复。`,
+        message: `已隐藏《${book.title}》，可在右上角书库设置中恢复。`,
         undoLabel: "撤销",
         onUndo: () => void handleRestoreIgnoredEntry({
           book_id: book.id, title: book.title, external_id: book.external_book_id || "",
         }),
       }, 5200);
     } catch (err) {
+      setBookAction(null);
       showToast({ message: err instanceof Error ? err.message : "书目操作失败，请刷新书架后重试。" });
     } finally {
+      changingBookRef.current = false;
       setChangingBook(false);
     }
   };
@@ -3118,31 +3144,22 @@ export function App() {
           </nav>
 
           <div className="topbar-meta tabular">
+            {data?.demo_mode ? (
+              <span className="topbar-mode-tag" title="当前展示示例书房数据">
+                示例书房
+              </span>
+            ) : null}
             <button
               type="button"
               className="source-trigger"
-              title="书库设置与已隐藏书目管理"
-              aria-label="书库设置与已隐藏书目管理"
+              title="书库设置"
+              aria-label="书库设置"
               onClick={() => {
                 setFolderError("");
                 setFolderModalOpen(true);
               }}
             >
-              <span className="sync-dot" aria-hidden="true" />
-              <span className="source-trigger-label">
-                {data?.source_label || "加载中"} · {data?.books.length ?? 0} 册
-              </span>
-              <svg
-                width="12"
-                height="12"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                aria-hidden="true"
-              >
-                <path d="M6 9l6 6 6-6" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
+              <SettingsSvg />
             </button>
             <button
               type="button"
@@ -3153,12 +3170,12 @@ export function App() {
               onClick={() => void loadData(true)}
             >
               <svg
-                width="14"
-                height="14"
+                width="15"
+                height="15"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
-                strokeWidth="1.9"
+                strokeWidth="1.85"
                 className={refreshing ? "spin" : undefined}
                 aria-hidden="true"
               >
@@ -3206,26 +3223,62 @@ export function App() {
         )}
       </main>
 
-      <dialog ref={actionDialog} className="book-action-dialog" aria-labelledby="book-action-title"
-        aria-describedby="book-action-description" onCancel={() => setBookAction(null)}>
+      <dialog
+        ref={actionDialog}
+        className="book-action-dialog"
+        aria-labelledby="book-action-title"
+        aria-describedby="book-action-description"
+        onCancel={(e) => {
+          if (changingBookRef.current || changingBook) {
+            e.preventDefault();
+            return;
+          }
+          setBookAction(null);
+        }}
+        onClose={() => {
+          if (!changingBookRef.current && !changingBook) {
+            setBookAction(null);
+          }
+        }}
+        onClick={(e) => {
+          if (e.target === e.currentTarget && !changingBookRef.current && !changingBook) {
+            setBookAction(null);
+          }
+        }}
+      >
         {bookAction && (
-          <>
+          <div className="book-action-card">
             <h2 className="modal-title" id="book-action-title">
               {bookAction.permanent ? "彻底删除" : "移出书架"}《{bookAction.book.title}》？
             </h2>
             <p className="modal-desc" id="book-action-description">
               {bookAction.permanent
                 ? "将永久删除该书及其划线、语境、对话、整理笔记、思考主线、灵感和跨书关联，无法恢复。专题卡、圆桌记录、年度回顾和笔记文件会保留。"
-                : "移出只会隐藏书目，原有划线、对话和笔记均完整保留。可随时在书库设置中恢复显示。"}
+                : "移出只会隐藏书目，原有划线、对话和笔记均完整保留。可随时在右上角书库设置中恢复显示。"}
             </p>
             <div className="book-action-buttons">
-              <button type="button" className="btn-secondary" onClick={() => setBookAction(null)}>取消</button>
-              <button type="button" className={bookAction.permanent ? "btn-primary is-danger" : "btn-primary"}
-                disabled={changingBook} onClick={() => void confirmBookAction()}>
-                {bookAction.permanent ? "确认彻底删除" : "移出书架"}
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={changingBook}
+                onClick={() => setBookAction(null)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className={bookAction.permanent ? "btn-primary is-danger" : "btn-primary"}
+                disabled={changingBook}
+                onClick={() => void confirmBookAction()}
+              >
+                {changingBook
+                  ? "处理中..."
+                  : bookAction.permanent
+                    ? "确认彻底删除"
+                    : "移出书架"}
               </button>
             </div>
-          </>
+          </div>
         )}
       </dialog>
 

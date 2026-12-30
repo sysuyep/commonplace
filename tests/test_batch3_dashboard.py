@@ -501,3 +501,58 @@ def test_offline_html_includes_consecutive_chapter_head_spacing_css(tmp_path: Pa
     }
     html = render_gallery_html(payload)
     assert ".essay-subblock + .chapter-head" in html
+
+
+def test_offline_html_readonly_pill_and_narrow_topbar_css(tmp_path: Path) -> None:
+    """验证离线单文件页仅展示极轻静态「离线快照」标识并具备窄屏顶栏无重叠样式，同时核验网页纯图标设置按钮契约。"""
+    vault = tmp_path / "vault_readonly"
+    vault.mkdir(parents=True)
+    (vault / "测试样本书.md").write_text(
+        "---\ntitle: 测试样本书\nauthor: 测试作者\n---\n\n# 测试样本书\n\n## 全书回顾\n\n用于验证离线页顶栏与只读标识。\n",
+        encoding="utf-8",
+    )
+    payload = build_gallery_from_vault(vault, cache_dir=tmp_path / "cache", fetch_online=False)
+    payload["source_label"] = "书库 / 阅读"
+    html = render_gallery_html(payload)
+
+    assert '<span class="source-pill" id="sourcePillText" title="单文件离线只读快照">离线快照</span>' in html
+    assert "cursor: default;" in html
+    assert "离线只读 · " not in html
+    assert "source-pill-dot" not in html
+    assert "grid-template-columns: auto minmax(0, 1fr);" in html
+    assert ".brand svg { width: 22px; height: 22px; }" in html
+    assert ".nav { min-width: 0; justify-content: flex-end; gap: 12px; }" in html
+
+    repo_root = Path(__file__).resolve().parent.parent
+    styles_css = (repo_root / "web" / "src" / "styles.css").read_text(encoding="utf-8")
+    app_tsx = (repo_root / "web" / "src" / "App.tsx").read_text(encoding="utf-8")
+    folder_modal_tsx = (repo_root / "web" / "src" / "components" / "FolderModal.tsx").read_text(encoding="utf-8")
+
+    assert "grid-template-columns: auto minmax(0, 1fr) auto;" in styles_css
+    assert ".book-action-card" in styles_css
+    assert ".source-trigger-icon" in styles_css
+    assert ".topbar-mode-tag" in styles_css
+    assert ".source-trigger-label" not in styles_css
+    assert ".sync-dot" not in styles_css
+    assert ".folder-path-input" in styles_css
+    assert ".modal-header.is-scrolled" in styles_css
+    assert ".dir-notice-summary" in styles_css
+    assert ".folder-textarea" not in styles_css
+    assert ".modal-footer-note" not in styles_css
+    assert 'title="书库设置"' in app_tsx and 'aria-label="书库设置"' in app_tsx
+    assert "source-trigger-label" not in app_tsx and "sync-dot" not in app_tsx
+    assert "书库设置与已隐藏书目管理" not in app_tsx
+    assert 'className="topbar-mode-tag"' in app_tsx and "示例书房" in app_tsx
+    assert "onClose=" in app_tsx and "book-action-card" in app_tsx
+    assert "右上角书库设置" in app_tsx
+    assert "!saving && !restoringKey" in folder_modal_tsx
+    assert 'type="text"' in folder_modal_tsx and 'className="folder-path-input"' in folder_modal_tsx
+    assert "<textarea" not in folder_modal_tsx and "folder-textarea" not in folder_modal_tsx
+    assert "folder-input-clear" in folder_modal_tsx
+    assert "is-scrolled" in folder_modal_tsx
+    assert '<details className="dir-notice"' in folder_modal_tsx
+    assert "导出与看板读取共用此目录，不再额外拼接子文件夹。" in folder_modal_tsx
+    assert "切回默认书库" in folder_modal_tsx and "保存设置" in folder_modal_tsx
+    assert "打开单文件离线网页" not in folder_modal_tsx
+    assert "standalone.html" not in folder_modal_tsx
+    assert "配置本地阅读笔记文件夹，或恢复已隐藏的书目。" not in folder_modal_tsx

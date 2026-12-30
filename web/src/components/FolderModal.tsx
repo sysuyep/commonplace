@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import type { GalleryIgnoredEntry, GalleryLegacyDir } from "../api/client";
 
 interface FolderModalProps {
@@ -25,6 +25,42 @@ function getLegacyDirKindLabel(kind: string): string {
   return "相关目录";
 }
 
+function getLegacyDirCount(item: GalleryLegacyDir): number {
+  const files = Array.isArray(item.note_files)
+    ? item.note_files.map((f) => String(f || "").trim()).filter(Boolean)
+    : [];
+  return typeof item.note_count === "number" && item.note_count > 0
+    ? item.note_count
+    : files.length;
+}
+
+function buildDirNoticeSummary(
+  validLegacyDirs: GalleryLegacyDir[],
+  extraWarnings: string[]
+): string {
+  if (validLegacyDirs.length === 1) {
+    const first = validLegacyDirs[0];
+    const label = getLegacyDirKindLabel(first.kind);
+    const count = getLegacyDirCount(first);
+    return count > 0
+      ? `${label}含 ${count} 份笔记（未移动）`
+      : `${label}存在笔记差异（未移动）`;
+  }
+  if (validLegacyDirs.length > 1) {
+    const totalCount = validLegacyDirs.reduce(
+      (sum, item) => sum + getLegacyDirCount(item),
+      0
+    );
+    return totalCount > 0
+      ? `发现 ${validLegacyDirs.length} 处旧目录共 ${totalCount} 份笔记（未移动）`
+      : `发现 ${validLegacyDirs.length} 处目录差异（未移动）`;
+  }
+  if (extraWarnings.length === 1) {
+    return extraWarnings[0];
+  }
+  return `目录差异提示（${extraWarnings.length} 条）`;
+}
+
 export function FolderModal({
   open,
   currentVaultDir,
@@ -32,7 +68,7 @@ export function FolderModal({
   legacyDirs = [],
   directoryWarnings = [],
   sourceMode,
-  demoMode,
+  demoMode: _demoMode,
   saving,
   errorText,
   ignoredEntries,
@@ -44,48 +80,66 @@ export function FolderModal({
 }: FolderModalProps) {
   const effectiveNotesDir = (currentNotesDir || currentVaultDir || "").trim();
   const [inputPath, setInputPath] = useState(effectiveNotesDir);
+  const [scrolled, setScrolled] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (open) {
       setInputPath(effectiveNotesDir);
+      setScrolled(false);
     }
   }, [open, effectiveNotesDir]);
 
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !saving) {
+      if (event.key === "Escape" && !saving && !restoringKey) {
         onClose();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, saving, onClose]);
+  }, [open, saving, restoringKey, onClose]);
 
   if (!open) return null;
 
+  const isVault = sourceMode === "vault";
+  const isBusy = saving || Boolean(restoringKey);
+  const canResetDefault = isVault && Boolean(effectiveNotesDir);
+
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (isBusy) return;
     await onSave(inputPath.trim());
   };
 
   const handleReset = async () => {
+    if (isBusy || !canResetDefault) return;
     setInputPath("");
     await onSave("");
   };
 
-  const isVault = sourceMode === "vault";
-  const isBusy = saving || Boolean(restoringKey);
+  const handleClearInput = () => {
+    if (isBusy) return;
+    setInputPath("");
+    inputRef.current?.focus();
+  };
+
   const validLegacyDirs = Array.isArray(legacyDirs)
     ? legacyDirs.filter((item) => item && typeof item.path === "string" && item.path.trim())
     : [];
-  const coveredMessages = new Set(validLegacyDirs.map((item) => String(item.message || "").trim()).filter(Boolean));
+  const coveredMessages = new Set(
+    validLegacyDirs.map((item) => String(item.message || "").trim()).filter(Boolean)
+  );
   const extraWarnings = Array.isArray(directoryWarnings)
     ? directoryWarnings
         .map((w) => String(w || "").trim())
         .filter((w) => Boolean(w) && !coveredMessages.has(w))
     : [];
   const hasDirNotice = validLegacyDirs.length > 0 || extraWarnings.length > 0;
+  const noticeSummaryText = hasDirNotice
+    ? buildDirNoticeSummary(validLegacyDirs, extraWarnings)
+    : "";
 
   return (
     <div
@@ -103,15 +157,10 @@ export function FolderModal({
         aria-modal="true"
         aria-labelledby="folderModalTitle"
       >
-        <div className="modal-header">
-          <div>
-            <h2 className="modal-title" id="folderModalTitle">
-              书库设置
-            </h2>
-            <p className="modal-desc">
-              配置本地阅读笔记文件夹，或恢复已隐藏的书目。
-            </p>
-          </div>
+        <div className={`modal-header${scrolled ? " is-scrolled" : ""}`}>
+          <h2 className="modal-title" id="folderModalTitle">
+            书库设置
+          </h2>
           <button
             type="button"
             className="modal-close"
@@ -119,177 +168,211 @@ export function FolderModal({
             disabled={isBusy}
             aria-label="关闭弹窗"
           >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-              <path d="M18 6L6 18M6 6l12 12" strokeLinecap="round" />
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.7"
+              strokeLinecap="round"
+              aria-hidden="true"
+            >
+              <path d="M4 4l8 8M12 4l-8 8" />
             </svg>
           </button>
         </div>
 
-        <div className="modal-scroll">
-          <form className="modal-body" onSubmit={handleSubmit}>
-            <label className="field-label" htmlFor="vaultDirInput">
-              阅读笔记文件夹路径
-            </label>
-            <textarea
-              id="vaultDirInput"
-              className="folder-textarea"
-              rows={2}
-              value={inputPath}
-              onChange={(e) => setInputPath(e.target.value)}
-              placeholder="例如：/Users/用户名/Documents/Obsidian/阅读"
-              disabled={saving}
-              spellCheck={false}
-            />
-            <div className="field-hint">
-              所选目录即最终笔记目录，导出与读取均直接使用此目录，不再额外嵌套一层“阅读”子目录。支持单书 Markdown 笔记、<code>主题阅读/</code>（兼容 <code>主题对读/</code>，含 <code>## 思想脉络</code>）与 <code>思辨书单.md</code>。
-            </div>
-
-            {hasDirNotice ? (
-              <div className="dir-notice" role="status" aria-live="polite">
-                <div className="dir-notice-title">目录差异提示</div>
-                {effectiveNotesDir ? (
-                  <div className="dir-notice-current">
-                    当前生效目录：<code>{effectiveNotesDir}</code>
-                  </div>
-                ) : null}
-                <ul className="dir-notice-list">
-                  {validLegacyDirs.map((item) => {
-                    const files = Array.isArray(item.note_files)
-                      ? item.note_files.map((f) => String(f || "").trim()).filter(Boolean)
-                      : [];
-                    const count = typeof item.note_count === "number" && item.note_count > 0
-                      ? item.note_count
-                      : files.length;
-                    const sampleFiles = files.slice(0, 5);
-                    return (
-                      <li key={item.path} className="dir-notice-item">
-                        <div className="dir-notice-item-head">
-                          <span className="dir-notice-tag">{getLegacyDirKindLabel(item.kind)}</span>
-                          <span className="dir-notice-count tabular">{count} 个笔记文件</span>
-                        </div>
-                        <div className="dir-notice-path">
-                          <code>{item.path}</code>
-                        </div>
-                        {sampleFiles.length > 0 ? (
-                          <div className="dir-notice-files">
-                            示例文件：{sampleFiles.join("、")}
-                            {count > sampleFiles.length ? ` 等共 ${count} 个文件` : ""}
-                          </div>
-                        ) : null}
-                      </li>
-                    );
-                  })}
-                  {extraWarnings.map((warning, idx) => (
-                    <li key={`warn-${idx}`} className="dir-notice-item">
-                      <p className="dir-notice-warn-text">{warning}</p>
-                    </li>
-                  ))}
-                </ul>
-                <p className="dir-notice-foot">
-                  系统未自动移动这些文件，可按需手动核对整理。
-                </p>
+        <form className="modal-form" onSubmit={handleSubmit}>
+          <div
+            className="modal-scroll"
+            onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 4)}
+          >
+            <div className="modal-section">
+              <div className="field-head">
+                <label className="field-label" htmlFor="vaultDirInput">
+                  阅读笔记文件夹
+                </label>
               </div>
-            ) : null}
-
-            {errorText ? (
-              <div className="modal-error" role="alert">
-                {errorText}
-              </div>
-            ) : null}
-
-            <div className="modal-actions">
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={handleReset}
-                disabled={saving || !effectiveNotesDir}
-              >
-                {demoMode ? "切换回示例书房" : "切换回默认书库"}
-              </button>
-              <div className="modal-actions-right">
-                <button
-                  type="button"
-                  className="btn-ghost"
-                  onClick={onClose}
-                  disabled={isBusy}
-                >
-                  {hasDirNotice ? "关闭" : "取消"}
-                </button>
-                <button type="submit" className="btn-primary" disabled={saving}>
-                  {saving ? "读取中..." : "保存并读取"}
-                </button>
-              </div>
-            </div>
-          </form>
-
-          {ignoredEntries.length > 0 ? (
-            <section className="modal-ignored-section" aria-label="已隐藏书目管理">
-              <div className="modal-ignored-head">
-                <div className="modal-ignored-title">
-                  <span>已隐藏书目</span>
-                  <span className="modal-ignored-count tabular">{ignoredEntries.length}</span>
-                </div>
-                {ignoredEntries.length > 1 ? (
+              <div className="folder-input-wrap">
+                <input
+                  ref={inputRef}
+                  id="vaultDirInput"
+                  type="text"
+                  className="folder-path-input"
+                  value={inputPath}
+                  onChange={(e) => setInputPath(e.target.value)}
+                  placeholder="输入笔记文件夹路径，例如 /Users/用户名/Obsidian/阅读"
+                  disabled={saving}
+                  spellCheck={false}
+                  autoComplete="off"
+                />
+                {inputPath && !isBusy ? (
                   <button
                     type="button"
-                    className="modal-ignored-all-btn"
-                    disabled={Boolean(restoringKey)}
-                    onClick={() => void onRestoreAllIgnored()}
+                    className="folder-input-clear"
+                    onClick={handleClearInput}
+                    aria-label="清空路径"
+                    title="清空路径"
                   >
-                    {restoringKey === "__all__"
-                      ? "处理中..."
-                      : "全部恢复"}
+                    <svg
+                      width="13"
+                      height="13"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.8"
+                      strokeLinecap="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" />
+                    </svg>
                   </button>
                 ) : null}
               </div>
-              <p className="modal-ignored-hint">
-                {isVault
-                  ? "隐藏书目不会改动本地笔记文件。恢复后，书架会重新显示原有笔记。"
-                  : demoMode
-                    ? "恢复显示会保留示例书房的现有内容。"
-                    : "隐藏期间会暂停同步该书。恢复后，书架会重新显示书库中保留的划线、对话和笔记。"}
+              <p className="field-hint">
+                导出与看板读取共用此目录，不再额外拼接子文件夹。
               </p>
-              <ul className="modal-ignored-list">
-                {ignoredEntries.map((entry) => {
-                  const rowKey = entry.external_id || entry.book_id || entry.title;
-                  const rowBusy = restoringKey === rowKey || restoringKey === "__all__";
-                  return (
-                    <li key={rowKey} className="modal-ignored-item">
-                      <div className="modal-ignored-meta">
-                        <span className="modal-ignored-book">《{entry.title || entry.external_id || entry.book_id}》</span>
-                        {entry.author ? (
-                          <span className="modal-ignored-author">{entry.author}</span>
-                        ) : null}
-                      </div>
-                      <button
-                        type="button"
-                        className="modal-ignored-restore"
-                        disabled={Boolean(restoringKey)}
-                        onClick={() => void onRestoreEntry(entry)}
-                      >
-                        {rowBusy ? "处理中..." : "恢复显示"}
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            </section>
-          ) : null}
-        </div>
 
-        <div className="modal-footer">
-          <span className="modal-footer-note">
-            需要在离线环境或桌面预览工具中打开？
-          </span>
-          <a
-            className="ext-link"
-            href="/api/v1/gallery/standalone.html"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            打开单文件离线网页 ↗
-          </a>
-        </div>
+              {hasDirNotice ? (
+                <details className="dir-notice" role="status" aria-live="polite">
+                  <summary className="dir-notice-summary">
+                    <span className="dir-notice-summary-left">
+                      <span className="dir-notice-dot" aria-hidden="true" />
+                      <span className="dir-notice-title">{noticeSummaryText}</span>
+                    </span>
+                    <span className="dir-notice-expand">
+                      <span className="dir-notice-expand-more">查看详情</span>
+                      <span className="dir-notice-expand-less">收起详情</span>
+                    </span>
+                  </summary>
+                  <div className="dir-notice-detail">
+                    {effectiveNotesDir ? (
+                      <div className="dir-notice-block">
+                        <span className="dir-notice-meta-label">当前生效目录</span>
+                        <code className="dir-notice-path">{effectiveNotesDir}</code>
+                      </div>
+                    ) : null}
+                    {validLegacyDirs.map((item) => {
+                      const files = Array.isArray(item.note_files)
+                        ? item.note_files.map((f) => String(f || "").trim()).filter(Boolean)
+                        : [];
+                      const count = getLegacyDirCount(item);
+                      const sampleFiles = files.slice(0, 5);
+                      return (
+                        <div key={item.path} className="dir-notice-block">
+                          <div className="dir-notice-row-head">
+                            <span className="dir-notice-kind">
+                              {getLegacyDirKindLabel(item.kind)}
+                            </span>
+                            <span className="dir-notice-count tabular">
+                              {count} 份笔记
+                            </span>
+                          </div>
+                          <code className="dir-notice-path">{item.path}</code>
+                          {sampleFiles.length > 0 ? (
+                            <div className="dir-notice-files">
+                              示例文件：{sampleFiles.join("、")}
+                              {count > sampleFiles.length ? ` 等共 ${count} 份` : ""}
+                            </div>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                    {extraWarnings.map((warning, idx) => (
+                      <div key={`warn-${idx}`} className="dir-notice-block">
+                        <p className="dir-notice-warn-text">{warning}</p>
+                      </div>
+                    ))}
+                    {validLegacyDirs.length > 0 ? (
+                      <p className="dir-notice-foot">
+                        系统未自动移动上述文件，可按需手动整理。
+                      </p>
+                    ) : null}
+                  </div>
+                </details>
+              ) : null}
+
+              {errorText ? (
+                <div className="modal-error" role="alert">
+                  {errorText}
+                </div>
+              ) : null}
+            </div>
+
+            {ignoredEntries.length > 0 ? (
+              <section className="modal-section" aria-label="已隐藏书目管理">
+                <div className="field-head">
+                  <span className="field-label">已隐藏书目</span>
+                  {ignoredEntries.length > 1 ? (
+                    <button
+                      type="button"
+                      className="modal-text-action"
+                      disabled={isBusy}
+                      onClick={() => void onRestoreAllIgnored()}
+                    >
+                      {restoringKey === "__all__" ? "处理中..." : "全部恢复"}
+                    </button>
+                  ) : null}
+                </div>
+                <ul className="modal-ignored-list">
+                  {ignoredEntries.map((entry) => {
+                    const rowKey = entry.external_id || entry.book_id || entry.title;
+                    const rowBusy = restoringKey === rowKey || restoringKey === "__all__";
+                    return (
+                      <li key={rowKey} className="modal-ignored-item">
+                        <div className="modal-ignored-meta">
+                          <span className="modal-ignored-book">
+                            《{entry.title || entry.external_id || entry.book_id}》
+                          </span>
+                          {entry.author ? (
+                            <span className="modal-ignored-author">{entry.author}</span>
+                          ) : null}
+                        </div>
+                        <button
+                          type="button"
+                          className="modal-ignored-restore"
+                          disabled={isBusy}
+                          onClick={() => void onRestoreEntry(entry)}
+                        >
+                          {rowBusy ? "处理中..." : "恢复显示"}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            ) : null}
+          </div>
+
+          <div className="modal-footer">
+            <button
+              type="button"
+              className="modal-btn-ghost"
+              onClick={handleReset}
+              disabled={isBusy || !canResetDefault}
+            >
+              切回默认书库
+            </button>
+            <div className="modal-footer-right">
+              <button
+                type="button"
+                className="modal-btn-secondary"
+                onClick={onClose}
+                disabled={isBusy}
+              >
+                {hasDirNotice ? "关闭" : "取消"}
+              </button>
+              <button
+                type="submit"
+                className="modal-btn-primary"
+                disabled={isBusy}
+              >
+                {saving ? "保存中..." : "保存设置"}
+              </button>
+            </div>
+          </div>
+        </form>
       </div>
     </div>
   );

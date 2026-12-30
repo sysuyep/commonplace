@@ -216,29 +216,19 @@ GALLERY_HTML_TEMPLATE = """<!DOCTYPE html>
     .source-pill {
       display: inline-flex;
       align-items: center;
-      gap: 7px;
-      max-width: 240px;
-      padding: 5px 12px;
+      height: 24px;
+      padding: 0 9px;
       border-radius: 999px;
       border: 1px solid var(--line);
-      background: rgba(255, 255, 255, 0.72);
-      color: var(--ink-2);
-      font-size: 12px;
-    }
-
-    .source-trigger-label {
+      background: rgba(255, 255, 255, 0.56);
+      color: var(--ink-3);
+      font-size: 11.5px;
+      font-weight: 500;
+      line-height: 1;
+      letter-spacing: 0.02em;
       white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-
-    .sync-dot {
-      width: 6px;
-      height: 6px;
-      border-radius: 50%;
-      background: #2e7d57;
-      display: inline-block;
-      flex-shrink: 0;
+      cursor: default;
+      user-select: none;
     }
 
     /* 主舞台 */
@@ -2246,11 +2236,13 @@ GALLERY_HTML_TEMPLATE = """<!DOCTYPE html>
     }
 
     @media (max-width: 640px) {
-      .topbar-inner { padding: 0 16px; height: 56px; grid-template-columns: auto 1fr; gap: 8px; }
+      .topbar-inner { padding: 0 12px; height: 56px; grid-template-columns: auto minmax(0, 1fr); gap: 8px; }
       .topbar-meta { display: none; }
-      .brand-title { font-size: 17px; }
-      .nav { justify-content: flex-end; gap: 16px; }
-      .nav-tab { height: 56px; font-size: 14.5px; }
+      .brand { gap: 5px; padding: 4px 0; }
+      .brand svg { width: 22px; height: 22px; }
+      .brand-title { font-size: 15.5px; letter-spacing: 0.04em; }
+      .nav { min-width: 0; justify-content: flex-end; gap: 12px; }
+      .nav-tab { height: 56px; padding: 0 2px; font-size: 13.5px; letter-spacing: 0.02em; }
       .stage { padding: 18px 14px 56px; }
       .page-title { font-size: 24px; }
       .filter-row { grid-template-columns: 1fr; gap: 6px; }
@@ -2322,10 +2314,7 @@ GALLERY_HTML_TEMPLATE = """<!DOCTYPE html>
       </nav>
 
       <div class="topbar-meta tabular">
-        <span class="source-pill">
-          <span class="sync-dot" aria-hidden="true"></span>
-          <span class="source-trigger-label" id="sourcePillText"></span>
-        </span>
+        <span class="source-pill" id="sourcePillText" title="单文件离线只读快照">离线快照</span>
       </div>
     </div>
   </header>
@@ -2404,8 +2393,6 @@ GALLERY_HTML_TEMPLATE = """<!DOCTYPE html>
 
     const appEl = document.getElementById("app");
     const bookMap = new Map((DATA.books || []).map((b) => [b.id, b]));
-    document.getElementById("sourcePillText").textContent =
-      `${DATA.source_label || "本地笔记"} · ${(DATA.books || []).length} 册`;
 
     function esc(str) {
       return String(str || "")

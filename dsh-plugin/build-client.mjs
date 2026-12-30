@@ -137,7 +137,7 @@ ${scopeSelector} .lightbox-dialog {
   max-height: 100%;
 }
 ${scopeSelector} .modal-sheet {
-  max-height: 100%;
+  max-height: min(640px, 100%);
 }
 ${scopeSelector} .cite-popover {
   max-width: calc(100% - 24px);
@@ -149,7 +149,7 @@ ${scopeSelector} .cite-popover {
 }
 @container rs-gallery (max-width: 640px) {
   ${scopeSelector} .topbar-inner {
-    padding-left: max(16px, var(--dsh-frame-leading-clearance, 0px));
+    padding-left: max(12px, var(--dsh-frame-leading-clearance, 0px));
   }
 }
 `;

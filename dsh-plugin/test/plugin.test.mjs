@@ -233,6 +233,24 @@ test('DSH client.js bundle registers sidebar and main slots cleanly', async () =
   assert.ok(mainSlot && mainSlot.meta.key === 'reading-gallery');
   assert.ok(sidebarSlot && sidebarSlot.meta.id === 'reading-gallery');
   assert.equal(sidebarSlot.meta.label(), '书斋');
+
+  assert.ok(clientCode.includes('book-action-card'), 'client bundle must wrap dialog body in book-action-card');
+  assert.ok(clientCode.includes('onClose:') && clientCode.includes("addEventListener('close'"), 'client bundle must sync dialog close state');
+  assert.ok(clientCode.includes('source-trigger-icon'), 'client bundle must include settings icon in source-trigger');
+  assert.ok(clientCode.includes("title: '书库设置'") && clientCode.includes("'aria-label': '书库设置'"), 'source-trigger must be an icon-only settings button');
+  assert.ok(clientCode.includes('topbar-mode-tag') && clientCode.includes("'示例书房'"), 'topbar must show subtle static demo badge only in demo mode');
+  assert.ok(!clientCode.includes('source-trigger-label') && !clientCode.includes('sync-dot') && !clientCode.includes('书库设置与已隐藏书目管理'), 'topbar must remove directory label, green dot, and duplicate book count');
+  assert.ok(clientCode.includes('右上角书库设置'), 'client bundle must include top-right guidance copy');
+  assert.ok(clientCode.includes('grid-template-columns: auto minmax(0, 1fr) auto'), 'client bundle must include narrow topbar layout fix');
+  assert.ok(clientCode.includes('folder-path-input') && clientCode.includes("type: 'text'"), 'FolderModal must use single-line text input');
+  assert.ok(!clientCode.includes('folder-textarea') && !clientCode.includes("h('textarea'"), 'FolderModal must not render textarea');
+  assert.ok(clientCode.includes('folder-input-clear') && clientCode.includes('is-scrolled'), 'FolderModal must include clear button and scroll divider');
+  assert.ok(clientCode.includes("h(\n                  'details'") || clientCode.includes("'details'"), 'FolderModal must render collapsible details notice');
+  assert.ok(clientCode.includes('dir-notice-summary') && clientCode.includes('查看详情'), 'FolderModal must include compact collapsible dir-notice');
+  assert.ok(clientCode.includes('切回默认书库') && clientCode.includes('保存设置'), 'FolderModal must include fixed footer actions');
+  assert.ok(!clientCode.includes('打开单文件离线网页') && !clientCode.includes('/standalone.html'), 'FolderModal must remove bottom standalone HTML link');
+  assert.ok(!clientCode.includes('配置本地阅读笔记文件夹，或恢复已隐藏的书目。'), 'FolderModal must remove old modal subtitle');
+  assert.ok(clientCode.includes('!saving && !restoringKey'), 'FolderModal must preserve Escape busy guard');
 });
 
 test('register-dsh.mjs safely registers and uninstalls on an isolated profile', async () => {
