@@ -1295,6 +1295,18 @@ function ThematicReadingView({
       .filter(Boolean);
   }, [activeComparison.synthesis]);
 
+  const supplementParagraphs = useMemo(() => {
+    if (Array.isArray(activeComparison.supplements) && activeComparison.supplements.length > 0) {
+      return activeComparison.supplements.map((s) => String(s || "").trim()).filter(Boolean);
+    }
+    const raw = String(activeComparison.user_notes || "").trim();
+    if (!raw) return [];
+    return raw
+      .split(/\n{2,}/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }, [activeComparison.supplements, activeComparison.user_notes]);
+
   const groupedCatalog = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const filtered = comparisons.filter((c) => {
@@ -1594,7 +1606,7 @@ function ThematicReadingView({
     });
   };
 
-  const chapterLabels = ["一", "二", "三", "四"];
+  const chapterLabels = ["一", "二", "三", "四", "五"];
   let secIdx = 0;
   const nextChapter = (name: string) => `${chapterLabels[secIdx++] ?? String(secIdx)}、${name}`;
 
@@ -1776,7 +1788,7 @@ function ThematicReadingView({
                 </section>
               ) : null}
 
-              {synthesisParagraphs.length > 0 || citationsList.length > 0 ? (
+              {synthesisParagraphs.length > 0 || supplementParagraphs.length > 0 || citationsList.length > 0 ? (
                 <section>
                   {synthesisParagraphs.length > 0 ? (
                     <>
@@ -1785,6 +1797,21 @@ function ThematicReadingView({
                       </div>
                       <div className="essay-subblock">
                         {synthesisParagraphs.map((para, idx) => (
+                          <p key={idx} className="essay-p">
+                            {renderCitedText(para)}
+                          </p>
+                        ))}
+                      </div>
+                    </>
+                  ) : null}
+
+                  {supplementParagraphs.length > 0 ? (
+                    <>
+                      <div className="chapter-head">
+                        <h2 className="chapter-title">{nextChapter("我的补充")}</h2>
+                      </div>
+                      <div className="essay-subblock">
+                        {supplementParagraphs.map((para, idx) => (
                           <p key={idx} className="essay-p">
                             {renderCitedText(para)}
                           </p>
@@ -2187,7 +2214,14 @@ export function App() {
       setFilterTheme("all");
       setTab("shelf");
       setActiveBookId(null);
-      setFolderModalOpen(false);
+      const hasNotice =
+        (Array.isArray(payload.legacy_dirs) && payload.legacy_dirs.length > 0) ||
+        (Array.isArray(payload.directory_warnings) && payload.directory_warnings.length > 0);
+      if (hasNotice) {
+        showToast({ message: "目录已更新，请查看下方目录差异提示。" }, 4000);
+      } else {
+        setFolderModalOpen(false);
+      }
     } catch (err) {
       setFolderError(err instanceof Error ? err.message : "目录保存失败");
     } finally {
@@ -3018,6 +3052,9 @@ export function App() {
       <FolderModal
         open={folderModalOpen}
         currentVaultDir={data?.vault_dir ?? ""}
+        currentNotesDir={data?.notes_dir ?? ""}
+        legacyDirs={data?.legacy_dirs ?? []}
+        directoryWarnings={data?.directory_warnings ?? []}
         sourceMode={data?.source_mode ?? "library"}
         demoMode={Boolean(data?.demo_mode)}
         saving={savingFolder}

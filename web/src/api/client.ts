@@ -99,6 +99,8 @@ export interface GalleryComparison {
   positions: GalleryPosition[];
   clashes: GalleryClash[];
   synthesis: string;
+  supplements?: string[];
+  user_notes?: string;
   citations: GalleryCitation[];
 }
 
@@ -145,12 +147,23 @@ export interface GalleryIgnoredBooks {
   entries: GalleryIgnoredEntry[];
 }
 
+export interface GalleryLegacyDir {
+  kind: "legacy_nested_dir" | "previous_notes_dir" | string;
+  path: string;
+  note_files: string[];
+  note_count: number;
+  message: string;
+}
+
 export interface GalleryPayload {
   ok: boolean;
   demo_mode: boolean;
   source_mode: "vault" | "library";
   source_label: string;
   vault_dir: string;
+  notes_dir?: string;
+  legacy_dirs?: GalleryLegacyDir[];
+  directory_warnings?: string[];
   books: GalleryBook[];
   themes?: GalleryThemeSummary[];
   comparisons: GalleryComparison[];

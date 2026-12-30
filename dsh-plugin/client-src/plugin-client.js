@@ -803,9 +803,18 @@ function RibbonShelfList({ books, useStack, showThemePill, onOpenBook, onRemoveB
   );
 }
 
+function getLegacyDirKindLabel(kind) {
+  if (kind === 'legacy_nested_dir') return '旧嵌套目录';
+  if (kind === 'previous_notes_dir') return '原笔记目录';
+  return '相关目录';
+}
+
 function FolderModal({
   open,
   currentVaultDir,
+  currentNotesDir = '',
+  legacyDirs = [],
+  directoryWarnings = [],
   sourceMode,
   demoMode,
   saving,
@@ -817,11 +826,12 @@ function FolderModal({
   onRestoreEntry,
   onRestoreAllIgnored,
 }) {
-  const [inputPath, setInputPath] = useState(currentVaultDir);
+  const effectiveNotesDir = String(currentNotesDir || currentVaultDir || '').trim();
+  const [inputPath, setInputPath] = useState(effectiveNotesDir);
 
   useEffect(() => {
-    if (open) setInputPath(currentVaultDir);
-  }, [open, currentVaultDir]);
+    if (open) setInputPath(effectiveNotesDir);
+  }, [open, effectiveNotesDir]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -836,6 +846,18 @@ function FolderModal({
 
   const isVault = sourceMode === 'vault';
   const isBusy = saving || Boolean(restoringKey);
+  const validLegacyDirs = Array.isArray(legacyDirs)
+    ? legacyDirs.filter((item) => item && typeof item.path === 'string' && item.path.trim())
+    : [];
+  const coveredMessages = new Set(
+    validLegacyDirs.map((item) => String(item.message || '').trim()).filter(Boolean)
+  );
+  const extraWarnings = Array.isArray(directoryWarnings)
+    ? directoryWarnings
+        .map((w) => String(w || '').trim())
+        .filter((w) => Boolean(w) && !coveredMessages.has(w))
+    : [];
+  const hasDirNotice = validLegacyDirs.length > 0 || extraWarnings.length > 0;
 
   const handleSubmit = async (event) => {
     event.preventDefault();
@@ -909,7 +931,7 @@ function FolderModal({
           h(
             'div',
             { className: 'field-hint' },
-            '支持单书 Markdown 笔记、',
+            '所选目录即最终笔记目录，导出与读取均直接使用此目录，不再额外嵌套一层“阅读”子目录。支持单书 Markdown 笔记、',
             h('code', null, '主题阅读/'),
             '（兼容 ',
             h('code', null, '主题对读/'),
@@ -919,6 +941,61 @@ function FolderModal({
             h('code', null, '思辨书单.md'),
             '。'
           ),
+          hasDirNotice
+            ? h(
+                'div',
+                { className: 'dir-notice', role: 'status', 'aria-live': 'polite' },
+                h('div', { className: 'dir-notice-title' }, '目录差异提示'),
+                effectiveNotesDir
+                  ? h(
+                      'div',
+                      { className: 'dir-notice-current' },
+                      '当前生效目录：',
+                      h('code', null, effectiveNotesDir)
+                    )
+                  : null,
+                h(
+                  'ul',
+                  { className: 'dir-notice-list' },
+                  validLegacyDirs.map((item) => {
+                    const files = Array.isArray(item.note_files)
+                      ? item.note_files.map((f) => String(f || '').trim()).filter(Boolean)
+                      : [];
+                    const count =
+                      typeof item.note_count === 'number' && item.note_count > 0
+                        ? item.note_count
+                        : files.length;
+                    const sampleFiles = files.slice(0, 5);
+                    return h(
+                      'li',
+                      { key: item.path, className: 'dir-notice-item' },
+                      h(
+                        'div',
+                        { className: 'dir-notice-item-head' },
+                        h('span', { className: 'dir-notice-tag' }, getLegacyDirKindLabel(item.kind)),
+                        h('span', { className: 'dir-notice-count tabular' }, `${count} 个笔记文件`)
+                      ),
+                      h('div', { className: 'dir-notice-path' }, h('code', null, item.path)),
+                      sampleFiles.length > 0
+                        ? h(
+                            'div',
+                            { className: 'dir-notice-files' },
+                            `示例文件：${sampleFiles.join('、')}${count > sampleFiles.length ? ` 等共 ${count} 个文件` : ''}`
+                          )
+                        : null
+                    );
+                  }),
+                  extraWarnings.map((warning, idx) =>
+                    h(
+                      'li',
+                      { key: `warn-${idx}`, className: 'dir-notice-item' },
+                      h('p', { className: 'dir-notice-warn-text' }, warning)
+                    )
+                  )
+                ),
+                h('p', { className: 'dir-notice-foot' }, '系统未自动移动这些文件，可按需手动核对整理。')
+              )
+            : null,
           errorText ? h('div', { className: 'modal-error', role: 'alert' }, errorText) : null,
           h(
             'div',
@@ -929,7 +1006,7 @@ function FolderModal({
                 type: 'button',
                 className: 'btn-secondary',
                 onClick: handleReset,
-                disabled: saving || !currentVaultDir,
+                disabled: saving || !effectiveNotesDir,
               },
               demoMode ? '切换回示例书房' : '切换回默认书库'
             ),
@@ -939,7 +1016,7 @@ function FolderModal({
               h(
                 'button',
                 { type: 'button', className: 'btn-ghost', onClick: onClose, disabled: isBusy },
-                '取消'
+                hasDirNotice ? '关闭' : '取消'
               ),
               h(
                 'button',
@@ -1833,7 +1910,19 @@ function ThematicReadingView({
     });
   };
 
-  const chapterLabels = ['一', '二', '三', '四'];
+  const supplementParagraphs = useMemo(() => {
+    if (Array.isArray(activeComparison.supplements) && activeComparison.supplements.length > 0) {
+      return activeComparison.supplements.map((s) => String(s || '').trim()).filter(Boolean);
+    }
+    const raw = String(activeComparison.user_notes || '').trim();
+    if (!raw) return [];
+    return raw
+      .split(/\n{2,}/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }, [activeComparison.supplements, activeComparison.user_notes]);
+
+  const chapterLabels = ['一', '二', '三', '四', '五'];
   let secIdx = 0;
   const nextChapter = (name) => `${chapterLabels[secIdx++] ?? String(secIdx)}、${name}`;
 
@@ -2046,7 +2135,7 @@ function ThematicReadingView({
                   )
                 )
               : null,
-            synthesisParagraphs.length > 0 || citationsList.length > 0
+            synthesisParagraphs.length > 0 || supplementParagraphs.length > 0 || citationsList.length > 0
               ? h(
                   'section',
                   null,
@@ -2059,6 +2148,20 @@ function ThematicReadingView({
                           'div',
                           { className: 'essay-subblock' },
                           synthesisParagraphs.map((para, idx) =>
+                            h('p', { key: idx, className: 'essay-p' }, renderCitedText(para))
+                          )
+                        )
+                      )
+                    : null,
+                  supplementParagraphs.length > 0
+                    ? h(
+                        React.Fragment,
+                        null,
+                        h('div', { className: 'chapter-head' }, h('h2', { className: 'chapter-title' }, nextChapter('我的补充'))),
+                        h(
+                          'div',
+                          { className: 'essay-subblock' },
+                          supplementParagraphs.map((para, idx) =>
                             h('p', { key: idx, className: 'essay-p' }, renderCitedText(para))
                           )
                         )
@@ -2456,8 +2559,15 @@ function ReadingGalleryApp({ cssText, icons = {} }) {
       setFilterTheme('all');
       setTab('shelf');
       setActiveBookId(null);
-      setFolderModalOpen(false);
-      scrollTop();
+      const hasNotice =
+        (Array.isArray(payload.legacy_dirs) && payload.legacy_dirs.length > 0) ||
+        (Array.isArray(payload.directory_warnings) && payload.directory_warnings.length > 0);
+      if (hasNotice) {
+        showToast({ message: '目录已更新，请查看下方目录差异提示。' }, 4000);
+      } else {
+        setFolderModalOpen(false);
+        scrollTop();
+      }
     } catch (err) {
       setFolderError(err instanceof Error ? err.message : '目录保存失败');
     } finally {
@@ -3310,6 +3420,9 @@ function ReadingGalleryApp({ cssText, icons = {} }) {
     h(FolderModal, {
       open: folderModalOpen,
       currentVaultDir: data?.vault_dir ?? '',
+      currentNotesDir: data?.notes_dir ?? '',
+      legacyDirs: data?.legacy_dirs ?? [],
+      directoryWarnings: data?.directory_warnings ?? [],
       sourceMode: data?.source_mode ?? 'library',
       demoMode: Boolean(data?.demo_mode),
       saving: savingFolder,

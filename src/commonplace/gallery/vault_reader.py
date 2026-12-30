@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from pathlib import Path
 from typing import Any
@@ -175,8 +176,25 @@ def _extract_meaningful_one_liner(
     return _trim_one_liner(picked)
 
 
+def _strip_html_comments(text: str) -> str:
+    """移除受管区块 HTML 注释标记（如 commonplace-topic:start/end 与 generated:<sha256>）。"""
+    return re.sub(r"<!--[\s\S]*?-->", "", str(text or ""))
+
+
+def _unquote_yaml_scalar(raw: str) -> str:
+    s = str(raw or "").strip()
+    if len(s) >= 2 and s.startswith('"') and s.endswith('"'):
+        try:
+            decoded = json.loads(s)
+            if isinstance(decoded, str):
+                return decoded.strip()
+        except ValueError:
+            pass
+    return s.strip('"').strip("'").strip()
+
+
 def _strip_md_inline(text: str) -> str:
-    s = str(text or "")
+    s = _strip_html_comments(text)
     s = re.sub(r"\[\[[^|\]]+\|([^\]]+)\]\]", r"\1", s)
     s = re.sub(r"\[\[([^\]]+)\]\]", r"\1", s)
     s = re.sub(r"\*\*([^*]+)\*\*", r"\1", s)
@@ -198,8 +216,9 @@ def _parse_frontmatter(md_text: str) -> tuple[dict[str, Any], str]:
     cur_list_key: str | None = None
     for line in fm_raw.splitlines():
         if re.match(r"^\s*-\s+", line) and cur_list_key:
-            val = re.sub(r"^\s*-\s+", "", line).strip().strip('"').strip("'")
-            meta.setdefault(cur_list_key, []).append(val)
+            val = _unquote_yaml_scalar(re.sub(r"^\s*-\s+", "", line))
+            if val:
+                meta.setdefault(cur_list_key, []).append(val)
             continue
         kv = re.match(r"^([A-Za-z0-9_\u4e00-\u9fff-]+)\s*:\s*(.*)$", line.strip())
         if not kv:
@@ -216,12 +235,12 @@ def _parse_frontmatter(md_text: str) -> tuple[dict[str, Any], str]:
                     meta[k] = []
                 else:
                     meta[k] = [
-                        part.strip().strip('"').strip("'")
+                        _unquote_yaml_scalar(part)
                         for part in re.split(r"[,，]", inner)
-                        if part.strip().strip('"').strip("'")
+                        if _unquote_yaml_scalar(part)
                     ]
                 continue
-            v_clean = v.strip('"').strip("'")
+            v_clean = _unquote_yaml_scalar(v)
             if v_clean.isdigit():
                 meta[k] = int(v_clean)
             else:
@@ -379,10 +398,11 @@ def _split_h2_sections(body: str) -> list[tuple[str, str]]:
     return sections
 
 
-def _extract_paragraphs(block: str) -> list[str]:
+def _extract_paragraphs(block: str, *, min_len: int = 8) -> list[str]:
     paras: list[str] = []
     buf: list[str] = []
-    for line in block.splitlines():
+    cleaned_block = _strip_html_comments(block)
+    for line in cleaned_block.splitlines():
         s = line.strip()
         if (
             not s
@@ -396,7 +416,7 @@ def _extract_paragraphs(block: str) -> list[str]:
         ):
             if buf:
                 joined = _strip_md_inline(" ".join(buf))
-                if len(joined) >= 8:
+                if len(joined) >= min_len:
                     paras.append(joined)
                 buf = []
             continue
@@ -405,7 +425,7 @@ def _extract_paragraphs(block: str) -> list[str]:
         buf.append(re.sub(r"^-\s+", "", s))
     if buf:
         joined = _strip_md_inline(" ".join(buf))
-        if len(joined) >= 8:
+        if len(joined) >= min_len:
             paras.append(joined)
     return paras
 
@@ -1134,36 +1154,139 @@ def _build_claims_and_citations(
     return claims, citations
 
 
+_TOPIC_END_MARKER_RE = re.compile(r"<!--\s*commonplace-topic:end\s*-->")
+_SUPPLEMENT_HEADINGS = ("我的补充", "个人补充", "补充笔记", "补充思考", "我的思考")
+
+
+def _extract_topic_book_names(meta: dict[str, Any], sources_block: str = "") -> list[str]:
+    """收集主题笔记关联书目名称，兼容新版 books 与旧版 sources / 书目 / ## 来源书目。"""
+    names: list[str] = []
+    for key in ("books", "sources", "书目", "关联书目"):
+        val = meta.get(key)
+        if isinstance(val, list):
+            for item in val:
+                cleaned = _strip_md_inline(str(item or "")).strip()
+                if cleaned and cleaned not in names:
+                    names.append(cleaned)
+        elif isinstance(val, str) and val.strip():
+            for part in re.split(r"[,，、]", val):
+                cleaned = _strip_md_inline(part).strip()
+                if cleaned and cleaned not in names:
+                    names.append(cleaned)
+    if not names and sources_block.strip():
+        for line in _strip_html_comments(sources_block).splitlines():
+            s = line.strip().lstrip("-*").strip()
+            if not s:
+                continue
+            m_md_link = re.match(r"^\[([^\]]+)\]\([^)]+\)$", s)
+            if m_md_link:
+                s = m_md_link.group(1)
+            cleaned = _strip_md_inline(s).strip()
+            if cleaned and cleaned not in names:
+                names.append(cleaned)
+    return names
+
+
+def _match_book_by_name(
+    raw_name: str,
+    books_by_title: dict[str, dict[str, Any]],
+    books_by_norm: dict[str, dict[str, Any]],
+) -> dict[str, Any] | None:
+    clean = _clean_title(_strip_md_inline(raw_name))
+    if clean in books_by_title:
+        return books_by_title[clean]
+    norm_key = normalize_ignored_title(clean).casefold()
+    if norm_key and norm_key in books_by_norm:
+        return books_by_norm[norm_key]
+    return None
+
+
+def _extract_topic_supplements(post_managed: str, h2_map: dict[str, str]) -> list[str]:
+    """提取主题笔记的手写补充内容（兼容 <!-- commonplace-topic:end --> 之后的 ## 我的补充 与无标题续写）。"""
+    supplements: list[str] = []
+
+    def append_block(block_text: str) -> None:
+        cleaned = _strip_html_comments(block_text).strip()
+        if not cleaned:
+            return
+        for heading, content in _split_h2_sections(cleaned):
+            if heading and heading not in _SUPPLEMENT_HEADINGS:
+                # 保留用户在手写区自建二级标题下的补充段落
+                h_text = _strip_md_inline(heading)
+                sub_paras = _extract_paragraphs(content, min_len=2)
+                if sub_paras:
+                    if h_text:
+                        supplements.append(f"{h_text}：{sub_paras[0]}")
+                        supplements.extend(sub_paras[1:])
+                    else:
+                        supplements.extend(sub_paras)
+                continue
+            for p in _extract_paragraphs(content, min_len=2):
+                if p not in supplements:
+                    supplements.append(p)
+
+    if post_managed.strip():
+        append_block(post_managed)
+
+    for key in _SUPPLEMENT_HEADINGS:
+        if h2_map.get(key):
+            for p in _extract_paragraphs(h2_map[key], min_len=2):
+                if p not in supplements:
+                    supplements.append(p)
+    return supplements
+
+
 def _parse_comparison_md(
     md_path: Path,
     books_by_title: dict[str, dict[str, Any]],
     extended_titles: set[str] | None = None,
 ) -> dict[str, Any] | None:
     raw = md_path.read_text(encoding="utf-8", errors="ignore")
-    meta, body = _parse_frontmatter(raw)
+    meta, raw_body = _parse_frontmatter(raw)
+
+    # 先按受管结束标记分离受管主体与尾部手写补充区，避免无标题手写内容并入最后一个受管章节
+    post_managed = ""
+    end_match = _TOPIC_END_MARKER_RE.search(raw_body)
+    if end_match:
+        managed_part = raw_body[: end_match.start()]
+        post_managed = raw_body[end_match.end() :]
+    else:
+        managed_part = raw_body
+
+    body = _strip_html_comments(managed_part).strip()
     h1_match = re.search(r"^#\s+(.+)$", body, flags=re.MULTILINE)
     headline = str(meta.get("title") or (h1_match.group(1).strip() if h1_match else md_path.stem))
     tab_title = str(meta.get("tab_title") or headline[:16])
 
-    # 识别参与对比的书籍
-    book_names = meta.get("books") if isinstance(meta.get("books"), list) else []
+    h2_map = dict(_split_h2_sections(body))
+
+    # 识别参与对比的书籍（同时支持新版 books、旧版 sources 与 ## 来源书目）
+    books_by_norm = {
+        normalize_ignored_title(k).casefold(): bk
+        for k, bk in books_by_title.items()
+        if normalize_ignored_title(k)
+    }
+    book_names = _extract_topic_book_names(meta, h2_map.get("来源书目") or "")
     matched: list[dict[str, Any]] = []
+    seen_book_ids: set[str] = set()
     for bn in book_names:
-        k = _clean_title(str(bn))
-        if k in books_by_title:
-            matched.append(books_by_title[k])
+        bk = _match_book_by_name(bn, books_by_title, books_by_norm)
+        if bk and bk["id"] not in seen_book_ids:
+            matched.append(bk)
+            seen_book_ids.add(bk["id"])
     if len(matched) < 2:
         for title_k, bk in books_by_title.items():
-            if title_k in raw and bk not in matched:
+            if title_k in raw and bk["id"] not in seen_book_ids:
                 matched.append(bk)
+                seen_book_ids.add(bk["id"])
             if len(matched) >= 2:
                 break
     if len(matched) < 2:
         return None
 
-    h2_map = dict(_split_h2_sections(body))
-    lead_paras = _extract_paragraphs(body.split("## ")[0]) if "## " in body else []
-    lead = str(meta.get("lead") or (lead_paras[0] if lead_paras else ""))
+    preamble = re.split(r"^##\s+", body, maxsplit=1, flags=re.MULTILINE)[0]
+    lead_paras = _extract_paragraphs(preamble, min_len=2)
+    lead = str(meta.get("lead") or (lead_paras[0] if lead_paras else "")).strip()
 
     claims_block = h2_map.get("核心主张") or ""
     positions: list[dict[str, str]] = []
@@ -1202,31 +1325,51 @@ def _parse_comparison_md(
         ]
 
     clashes: list[dict[str, str]] = []
-    clash_block = h2_map.get("分歧所在") or h2_map.get("核心分歧") or ""
-    for ct, rest in _split_h3_sections(clash_block):
-        if not rest:
-            continue
-        ps = _extract_paragraphs(rest)
-        if ps:
+    clash_block = (
+        h2_map.get("分歧所在")
+        or h2_map.get("核心分歧")
+        or h2_map.get("仍需保持的张力")
+        or ""
+    )
+    clash_h3 = _split_h3_sections(clash_block)
+    if clash_h3:
+        for ct, rest in clash_h3:
+            if not rest:
+                continue
+            ps = _extract_paragraphs(rest, min_len=2)
+            if ps:
+                clashes.append(
+                    {
+                        "num": f"{len(clashes) + 1:02d}",
+                        "title": re.sub(r"^\d+[\.、\s]+", "", ct.strip()),
+                        "body": "\n\n".join(ps),
+                    }
+                )
+    elif clash_block.strip():
+        for para in _extract_paragraphs(clash_block, min_len=2):
             clashes.append(
                 {
                     "num": f"{len(clashes) + 1:02d}",
-                    "title": re.sub(r"^\d+[\.、\s]+", "", ct.strip()),
-                    "body": "\n\n".join(ps),
+                    "title": f"核心分歧 {len(clashes) + 1}",
+                    "body": para,
                 }
             )
 
     synth_block = h2_map.get("合起来看") or h2_map.get("综合判断") or ""
-    synth_paras = _extract_paragraphs(synth_block)
+    synth_paras = _extract_paragraphs(synth_block, min_len=2)
     synthesis = "\n\n".join(synth_paras) if synth_paras else (lead or "将相关书目并置阅读，可更清晰地看清各自适用条件。")
 
     raw_citations: list[dict[str, str]] = []
-    cite_block = h2_map.get("原文引证") or h2_map.get("原文依据") or ""
+    cite_block = _strip_html_comments(h2_map.get("原文引证") or h2_map.get("原文依据") or "")
     for line in cite_block.splitlines():
-        s = line.strip().lstrip("-").strip()
+        s = line.strip().lstrip("-*").strip()
+        if not s or s.startswith("<!--") or s == "---":
+            continue
         s = re.sub(r"^\[\d+\]\s*", "", s)
-        if len(s) > 10:
-            m_src = re.match(r"^(《[^》]+》)(?:\s*[·|]\s*([^：:“\"']+))?[：:]\s*(.+)$", s)
+        if len(s) >= 4:
+            m_src = re.match(r"^(《[^》]+》)(?:\s*[·|]\s*(.+?))?[：:]\s*([“\"「].+)$", s)
+            if not m_src:
+                m_src = re.match(r"^(《[^》]+》)(?:\s*[·|]\s*([^：:“\"']+))?[：:]\s*(.+)$", s)
             if m_src:
                 raw_citations.append(
                     {
@@ -1235,7 +1378,7 @@ def _parse_comparison_md(
                         "text": _strip_md_inline(m_src.group(3)),
                     }
                 )
-            else:
+            elif len(s) > 10:
                 raw_citations.append({"book": "", "chapter": "", "text": _strip_md_inline(s)})
 
     core_claims, citations = _build_claims_and_citations(claims_block, positions, raw_citations)
@@ -1248,6 +1391,7 @@ def _parse_comparison_md(
         or ""
     )
     lineage = _parse_lineage_block(lineage_block, books_by_title, extended_titles)
+    supplements = _extract_topic_supplements(post_managed, h2_map)
 
     comp_themes = normalize_themes(meta.get("主题") or meta.get("themes"))
     category = _infer_topic_category(
@@ -1272,6 +1416,8 @@ def _parse_comparison_md(
         "positions": positions,
         "clashes": clashes,
         "synthesis": synthesis,
+        "supplements": supplements,
+        "user_notes": "\n\n".join(supplements),
         "citations": citations,
     }
 

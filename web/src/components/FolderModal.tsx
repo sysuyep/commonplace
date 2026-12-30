@@ -1,9 +1,12 @@
 import React, { useEffect, useState } from "react";
-import type { GalleryIgnoredEntry } from "../api/client";
+import type { GalleryIgnoredEntry, GalleryLegacyDir } from "../api/client";
 
 interface FolderModalProps {
   open: boolean;
   currentVaultDir: string;
+  currentNotesDir?: string;
+  legacyDirs?: GalleryLegacyDir[];
+  directoryWarnings?: string[];
   sourceMode: "vault" | "library";
   demoMode: boolean;
   saving: boolean;
@@ -16,9 +19,18 @@ interface FolderModalProps {
   onRestoreAllIgnored: () => Promise<void>;
 }
 
+function getLegacyDirKindLabel(kind: string): string {
+  if (kind === "legacy_nested_dir") return "旧嵌套目录";
+  if (kind === "previous_notes_dir") return "原笔记目录";
+  return "相关目录";
+}
+
 export function FolderModal({
   open,
   currentVaultDir,
+  currentNotesDir = "",
+  legacyDirs = [],
+  directoryWarnings = [],
   sourceMode,
   demoMode,
   saving,
@@ -30,13 +42,14 @@ export function FolderModal({
   onRestoreEntry,
   onRestoreAllIgnored,
 }: FolderModalProps) {
-  const [inputPath, setInputPath] = useState(currentVaultDir);
+  const effectiveNotesDir = (currentNotesDir || currentVaultDir || "").trim();
+  const [inputPath, setInputPath] = useState(effectiveNotesDir);
 
   useEffect(() => {
     if (open) {
-      setInputPath(currentVaultDir);
+      setInputPath(effectiveNotesDir);
     }
-  }, [open, currentVaultDir]);
+  }, [open, effectiveNotesDir]);
 
   useEffect(() => {
     if (!open) return;
@@ -63,6 +76,16 @@ export function FolderModal({
 
   const isVault = sourceMode === "vault";
   const isBusy = saving || Boolean(restoringKey);
+  const validLegacyDirs = Array.isArray(legacyDirs)
+    ? legacyDirs.filter((item) => item && typeof item.path === "string" && item.path.trim())
+    : [];
+  const coveredMessages = new Set(validLegacyDirs.map((item) => String(item.message || "").trim()).filter(Boolean));
+  const extraWarnings = Array.isArray(directoryWarnings)
+    ? directoryWarnings
+        .map((w) => String(w || "").trim())
+        .filter((w) => Boolean(w) && !coveredMessages.has(w))
+    : [];
+  const hasDirNotice = validLegacyDirs.length > 0 || extraWarnings.length > 0;
 
   return (
     <div
@@ -118,8 +141,55 @@ export function FolderModal({
               spellCheck={false}
             />
             <div className="field-hint">
-              支持单书 Markdown 笔记、<code>主题阅读/</code>（兼容 <code>主题对读/</code>，含 <code>## 思想脉络</code>）与 <code>思辨书单.md</code>。
+              所选目录即最终笔记目录，导出与读取均直接使用此目录，不再额外嵌套一层“阅读”子目录。支持单书 Markdown 笔记、<code>主题阅读/</code>（兼容 <code>主题对读/</code>，含 <code>## 思想脉络</code>）与 <code>思辨书单.md</code>。
             </div>
+
+            {hasDirNotice ? (
+              <div className="dir-notice" role="status" aria-live="polite">
+                <div className="dir-notice-title">目录差异提示</div>
+                {effectiveNotesDir ? (
+                  <div className="dir-notice-current">
+                    当前生效目录：<code>{effectiveNotesDir}</code>
+                  </div>
+                ) : null}
+                <ul className="dir-notice-list">
+                  {validLegacyDirs.map((item) => {
+                    const files = Array.isArray(item.note_files)
+                      ? item.note_files.map((f) => String(f || "").trim()).filter(Boolean)
+                      : [];
+                    const count = typeof item.note_count === "number" && item.note_count > 0
+                      ? item.note_count
+                      : files.length;
+                    const sampleFiles = files.slice(0, 5);
+                    return (
+                      <li key={item.path} className="dir-notice-item">
+                        <div className="dir-notice-item-head">
+                          <span className="dir-notice-tag">{getLegacyDirKindLabel(item.kind)}</span>
+                          <span className="dir-notice-count tabular">{count} 个笔记文件</span>
+                        </div>
+                        <div className="dir-notice-path">
+                          <code>{item.path}</code>
+                        </div>
+                        {sampleFiles.length > 0 ? (
+                          <div className="dir-notice-files">
+                            示例文件：{sampleFiles.join("、")}
+                            {count > sampleFiles.length ? ` 等共 ${count} 个文件` : ""}
+                          </div>
+                        ) : null}
+                      </li>
+                    );
+                  })}
+                  {extraWarnings.map((warning, idx) => (
+                    <li key={`warn-${idx}`} className="dir-notice-item">
+                      <p className="dir-notice-warn-text">{warning}</p>
+                    </li>
+                  ))}
+                </ul>
+                <p className="dir-notice-foot">
+                  系统未自动移动这些文件，可按需手动核对整理。
+                </p>
+              </div>
+            ) : null}
 
             {errorText ? (
               <div className="modal-error" role="alert">
@@ -132,7 +202,7 @@ export function FolderModal({
                 type="button"
                 className="btn-secondary"
                 onClick={handleReset}
-                disabled={saving || !currentVaultDir}
+                disabled={saving || !effectiveNotesDir}
               >
                 {demoMode ? "切换回示例书房" : "切换回默认书库"}
               </button>
@@ -143,7 +213,7 @@ export function FolderModal({
                   onClick={onClose}
                   disabled={isBusy}
                 >
-                  取消
+                  {hasDirNotice ? "关闭" : "取消"}
                 </button>
                 <button type="submit" className="btn-primary" disabled={saving}>
                   {saving ? "读取中..." : "保存并读取"}

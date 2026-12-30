@@ -718,3 +718,122 @@ with sqlite3.connect(sys.argv[1]) as conn:
     await fs.rm(home, { recursive: true, force: true });
   }
 });
+
+test('set-folder unifies obsidian_notes_dir, reports legacy nested and previous dir differences without moving files', async () => {
+  const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-rg-notes-dir-'));
+  const dirEmpty = path.join(tmpHome, 'clean_notes');
+  const dirWithNested = path.join(tmpHome, 'nested_notes');
+  const nestedReadDir = path.join(dirWithNested, '阅读');
+  const dirNext = path.join(tmpHome, 'next_notes');
+  await fs.mkdir(dirEmpty, { recursive: true });
+  await fs.mkdir(nestedReadDir, { recursive: true });
+  await fs.mkdir(dirNext, { recursive: true });
+
+  const nestedNotePath = path.join(nestedReadDir, '旧目录书目.md');
+  const nestedNoteContent = '---\n书名: 旧目录书目\n---\n\n# 旧目录书目\n\n## 全书回顾\n\n保留在旧嵌套目录中。\n';
+  await fs.writeFile(nestedNotePath, nestedNoteContent, 'utf8');
+
+  const { ctx, routes, cleanups } = createMockCordisCtx();
+  try {
+    await apply(ctx, { home: tmpHome });
+    const folderRoute = routes.get('/api/reading-gallery/folder');
+    const getRoute = routes.get('/api/reading-gallery/data');
+
+    // 1. 设定空目录：同步写入 obsidian_notes_dir、obsidian_vault，并将 obsidian_folder 置空
+    const respEmpty = await folderRoute.fetch(
+      new Request('http://localhost/api/reading-gallery/folder', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ vault_dir: dirEmpty }),
+      })
+    );
+    assert.equal(respEmpty.status, 200);
+    const bodyEmpty = await respEmpty.json();
+    const resolvedEmpty = await fs.realpath(dirEmpty);
+    assert.equal(bodyEmpty.data.notes_dir, resolvedEmpty);
+    assert.deepEqual(bodyEmpty.data.legacy_dirs, []);
+    assert.deepEqual(bodyEmpty.data.directory_warnings, []);
+
+    const cfgAfterEmpty = JSON.parse(await fs.readFile(path.join(tmpHome, 'config.json'), 'utf8'));
+    assert.equal(cfgAfterEmpty.exporters.obsidian_notes_dir, resolvedEmpty);
+    assert.equal(cfgAfterEmpty.exporters.obsidian_vault, resolvedEmpty);
+    assert.equal(cfgAfterEmpty.exporters.obsidian_folder, '');
+
+    // 2. 设定存在旧嵌套 <dir>/阅读 笔记的目录：返回 legacy_nested_dir 且绝不移动原文件
+    const respNested = await folderRoute.fetch(
+      new Request('http://localhost/api/reading-gallery/folder', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ vault_dir: dirWithNested }),
+      })
+    );
+    assert.equal(respNested.status, 200);
+    const bodyNested = await respNested.json();
+    const resolvedWithNested = await fs.realpath(dirWithNested);
+    const resolvedNestedRead = await fs.realpath(nestedReadDir);
+    assert.equal(bodyNested.data.notes_dir, resolvedWithNested);
+    const legacyEntry = bodyNested.data.legacy_dirs.find((d) => d.kind === 'legacy_nested_dir');
+    assert.ok(legacyEntry, 'expected legacy_nested_dir entry');
+    assert.equal(legacyEntry.path, resolvedNestedRead);
+    assert.equal(legacyEntry.note_count, 1);
+    assert.ok(legacyEntry.note_files.includes('旧目录书目.md'));
+    assert.ok(bodyNested.data.directory_warnings.length >= 1);
+    // 确认旧嵌套目录里的原文件未被移动
+    assert.equal(await fs.readFile(nestedNotePath, 'utf8'), nestedNoteContent);
+    await assert.rejects(() => fs.access(path.join(dirWithNested, '旧目录书目.md')));
+
+    // 3. 在当前目录写入一本笔记，再切换到新目录 dirNext：检测到 previous_notes_dir 差异且原文件未移动
+    const prevBookPath = path.join(dirWithNested, '原目录书目.md');
+    const prevBookContent = '---\n书名: 原目录书目\n---\n\n# 原目录书目\n';
+    await fs.writeFile(prevBookPath, prevBookContent, 'utf8');
+
+    const respNext = await folderRoute.fetch(
+      new Request('http://localhost/api/reading-gallery/folder', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ vault_dir: dirNext }),
+      })
+    );
+    assert.equal(respNext.status, 200);
+    const bodyNext = await respNext.json();
+    const resolvedNext = await fs.realpath(dirNext);
+    assert.equal(bodyNext.data.notes_dir, resolvedNext);
+    const prevEntry = bodyNext.data.legacy_dirs.find((d) => d.kind === 'previous_notes_dir');
+    assert.ok(prevEntry, 'expected previous_notes_dir entry');
+    assert.equal(prevEntry.path, resolvedWithNested);
+    assert.ok(prevEntry.note_files.includes('原目录书目.md'));
+    assert.ok(bodyNext.data.directory_warnings.some((w) => w.includes('原笔记目录')));
+    assert.equal(await fs.readFile(prevBookPath, 'utf8'), prevBookContent);
+    await assert.rejects(() => fs.access(path.join(dirNext, '原目录书目.md')));
+
+    // 4. 仅配置 obsidian_notes_dir（清空 obsidian_vault）时，GET /data 与 computeSourceStamp 仍准确生效
+    const onlyNotesCfg = JSON.parse(await fs.readFile(path.join(tmpHome, 'config.json'), 'utf8'));
+    onlyNotesCfg.exporters.obsidian_vault = '';
+    onlyNotesCfg.exporters.obsidian_notes_dir = resolvedWithNested;
+    await fs.writeFile(path.join(tmpHome, 'config.json'), JSON.stringify(onlyNotesCfg, null, 2), 'utf8');
+    const onlyNotesResp = await getRoute.fetch(new Request('http://localhost/api/reading-gallery/data'));
+    assert.equal(onlyNotesResp.status, 200);
+    const onlyNotesBody = await onlyNotesResp.json();
+    assert.equal(onlyNotesBody.data.notes_dir, resolvedWithNested);
+    assert.ok(onlyNotesBody.data.books.some((b) => b.title === '原目录书目'));
+
+    // 5. 清空目录切回默认书库：恢复 obsidian_folder="阅读"
+    const respClear = await folderRoute.fetch(
+      new Request('http://localhost/api/reading-gallery/folder', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ vault_dir: '' }),
+      })
+    );
+    assert.equal(respClear.status, 200);
+    const bodyClear = await respClear.json();
+    assert.equal(bodyClear.data.notes_dir, '');
+    const cfgAfterClear = JSON.parse(await fs.readFile(path.join(tmpHome, 'config.json'), 'utf8'));
+    assert.equal(cfgAfterClear.exporters.obsidian_notes_dir, '');
+    assert.equal(cfgAfterClear.exporters.obsidian_vault, '');
+    assert.equal(cfgAfterClear.exporters.obsidian_folder, '阅读');
+  } finally {
+    for (const dispose of cleanups) dispose();
+    await fs.rm(tmpHome, { recursive: true, force: true });
+  }
+});

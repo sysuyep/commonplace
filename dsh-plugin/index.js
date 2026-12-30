@@ -129,6 +129,7 @@ function configHasUserState(configPath) {
     if (stored.migrated_from_legacy) return true;
     const exporters = stored.exporters || {};
     for (const key of [
+      'obsidian_notes_dir',
       'obsidian_vault',
       'notion_token',
       'notion_books_db_id',
@@ -244,25 +245,43 @@ export async function computeSourceStamp(homeOverride = '') {
   }
 
   let vaultRaw = '';
-  if (configSig !== 'missing') {
+  let folderRaw = '阅读';
+  const readVaultFromConfig = async (cfgPath) => {
     try {
-      const cfg = JSON.parse(await fs.readFile(configPath, 'utf8'));
-      vaultRaw = String(cfg?.exporters?.obsidian_vault || '').trim();
+      const cfg = JSON.parse(await fs.readFile(cfgPath, 'utf8'));
+      const exporters = cfg?.exporters || {};
+      const notesDir = String(exporters.obsidian_notes_dir || '').trim();
+      if (notesDir) return { raw: notesDir, folder: '' };
+      const vault = String(exporters.obsidian_vault || '').trim();
+      const folder = Object.prototype.hasOwnProperty.call(exporters, 'obsidian_folder')
+        ? String(exporters.obsidian_folder || '').trim().replace(/^[/\\]+|[/\\]+$/g, '')
+        : '阅读';
+      return { raw: vault, folder };
     } catch {
-      vaultRaw = '';
+      return { raw: '', folder: '阅读' };
     }
+  };
+  if (configSig !== 'missing') {
+    const res = await readVaultFromConfig(configPath);
+    vaultRaw = res.raw;
+    folderRaw = res.folder;
   }
   if (!vaultRaw && siblingDir && existsSync(path.join(siblingDir, 'config.json'))) {
-    try {
-      const sibCfg = JSON.parse(await fs.readFile(path.join(siblingDir, 'config.json'), 'utf8'));
-      vaultRaw = String(sibCfg?.exporters?.obsidian_vault || '').trim();
-    } catch {
-      vaultRaw = '';
-    }
+    const res = await readVaultFromConfig(path.join(siblingDir, 'config.json'));
+    vaultRaw = res.raw;
+    folderRaw = res.folder;
   }
 
   if (vaultRaw) {
-    const vaultRoot = path.resolve(expandHomePath(vaultRaw));
+    let vaultRoot = path.resolve(expandHomePath(vaultRaw));
+    if (
+      folderRaw &&
+      path.basename(vaultRoot) !== folderRaw &&
+      existsSync(path.join(vaultRoot, folderRaw)) &&
+      existsSync(path.join(vaultRoot, '.obsidian'))
+    ) {
+      vaultRoot = path.join(vaultRoot, folderRaw);
+    }
     parts.push(`vault=${vaultRoot}`);
     for (const sub of VAULT_WATCH_SUBDIRS) {
       const dirPath = sub ? path.join(vaultRoot, sub) : vaultRoot;
@@ -602,6 +621,9 @@ export async function apply(ctx, config = {}) {
               source_mode: payload.source_mode,
               source_label: payload.source_label,
               vault_dir: payload.vault_dir,
+              notes_dir: payload.notes_dir || '',
+              legacy_dirs: payload.legacy_dirs || [],
+              directory_warnings: payload.directory_warnings || [],
               book_count: payload.books.length,
               topic_count: payload.comparisons.length,
               theme_count: (payload.themes || []).length,
@@ -642,6 +664,9 @@ export async function apply(ctx, config = {}) {
               source_mode: payload.source_mode,
               source_label: payload.source_label,
               vault_dir: payload.vault_dir,
+              notes_dir: payload.notes_dir || '',
+              legacy_dirs: payload.legacy_dirs || [],
+              directory_warnings: payload.directory_warnings || [],
               book_count: payload.books.length,
               topic_count: payload.comparisons.length,
               extended_count: payload.extended_books.length,

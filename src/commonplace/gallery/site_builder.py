@@ -3658,8 +3658,11 @@ GALLERY_HTML_TEMPLATE = """<!DOCTYPE html>
       activeCitationsMap = citationsMap;
       const coreClaims = resolveCoreClaims(essay);
       const synthParas = String(essay.synthesis || "").trim().split(/\\n{2,}/).map((s) => s.trim()).filter(Boolean);
+      const supplementParas = Array.isArray(essay.supplements) && essay.supplements.length
+        ? essay.supplements.map((s) => String(s || "").trim()).filter(Boolean)
+        : String(essay.user_notes || "").trim().split(/\\n{2,}/).map((s) => s.trim()).filter(Boolean);
 
-      const chapterLabels = ["一", "二", "三", "四"];
+      const chapterLabels = ["一", "二", "三", "四", "五"];
       let secIdx = 0;
       const nextChapter = (name) => `${chapterLabels[secIdx++] || String(secIdx)}、${name}`;
 
@@ -3799,7 +3802,7 @@ GALLERY_HTML_TEMPLATE = """<!DOCTYPE html>
                   </section>
                 ` : ""}
 
-                ${(synthParas.length || citationsList.length) ? `
+                ${(synthParas.length || supplementParas.length || citationsList.length) ? `
                   <section>
                     ${synthParas.length ? `
                       <div class="chapter-head">
@@ -3807,6 +3810,14 @@ GALLERY_HTML_TEMPLATE = """<!DOCTYPE html>
                       </div>
                       <div class="essay-subblock">
                         ${synthParas.map((p) => `<p class="essay-p">${renderCitedParagraph(p)}</p>`).join("")}
+                      </div>
+                    ` : ""}
+                    ${supplementParas.length ? `
+                      <div class="chapter-head">
+                        <h2 class="chapter-title">${nextChapter("我的补充")}</h2>
+                      </div>
+                      <div class="essay-subblock">
+                        ${supplementParas.map((p) => `<p class="essay-p">${renderCitedParagraph(p)}</p>`).join("")}
                       </div>
                     ` : ""}
                     ${citationsList.length ? `
