@@ -19,6 +19,17 @@ def quote_markdown(text: str) -> str:
     return "\n".join(f"> {line}" if line else ">" for line in str(text).splitlines())
 
 
+def same_chapter(left: dict[str, Any], right: dict[str, Any]) -> bool:
+    if left.get("chapter_seq") is not None and right.get("chapter_seq") is not None:
+        return int(left["chapter_seq"]) == int(right["chapter_seq"])
+    return str(left.get("chapter", "")) == str(right.get("chapter", ""))
+
+
+def chapter_key_of(paragraph: dict[str, Any]) -> tuple[int | None, str]:
+    seq = paragraph.get("chapter_seq")
+    return (int(seq) if seq is not None else None, str(paragraph.get("chapter", "")))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--paragraphs", type=Path, required=True)
@@ -32,6 +43,27 @@ def main() -> None:
 
     paragraphs = sorted(read_jsonl(args.paragraphs), key=lambda item: int(item["seq"]))
     report = json.loads(args.alignment.read_text(encoding="utf-8"))
+    summary = report.get("summary") or {}
+    edition_status = summary.get("edition_status")
+    applied = summary.get("applied")
+    if edition_status in {"rejected_low_match", "no_fulltext"} or (
+        edition_status == "needs_confirmation" and not applied
+    ):
+        print(
+            json.dumps(
+                {
+                    "ok": False,
+                    "applied": False,
+                    "edition_status": edition_status,
+                    "requires_confirmation": bool(summary.get("requires_confirmation", False)),
+                    "message": summary.get("message") or "当前版本尚未确认或匹配率不足，未生成电子书上下文包。",
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        raise SystemExit(1)
+
     selected_ids = {item.strip() for item in args.ids.split(",")} if args.ids else None
     positions = {int(item["seq"]): index for index, item in enumerate(paragraphs)}
     candidates = []
@@ -48,20 +80,25 @@ def main() -> None:
         if start_index is None or end_index is None:
             unmatched.append(item)
             continue
-        chapter = paragraphs[start_index].get("chapter", "")
+        anchor = paragraphs[start_index]
+        chapter = str(anchor.get("chapter", ""))
+        chapter_seq = anchor.get("chapter_seq")
+        chapter_key = chapter_key_of(anchor)
         left = start_index
         steps = max(0, args.before)
-        while left > 0 and steps and paragraphs[left - 1].get("chapter", "") == chapter:
+        while left > 0 and steps and same_chapter(paragraphs[left - 1], anchor):
             left -= 1
             steps -= 1
         right = end_index
         steps = max(0, args.after)
-        while right + 1 < len(paragraphs) and steps and paragraphs[right + 1].get("chapter", "") == chapter:
+        while right + 1 < len(paragraphs) and steps and same_chapter(paragraphs[right + 1], anchor):
             right += 1
             steps -= 1
         candidates.append(
             {
                 "chapter": chapter,
+                "chapter_seq": int(chapter_seq) if chapter_seq is not None else None,
+                "chapter_key": chapter_key,
                 "left": left,
                 "right": right,
                 "highlights": [item],
@@ -69,8 +106,15 @@ def main() -> None:
         )
 
     merged: list[dict[str, Any]] = []
-    for item in sorted(candidates, key=lambda value: (value["chapter"], value["left"], value["right"])):
-        if merged and merged[-1]["chapter"] == item["chapter"] and item["left"] <= merged[-1]["right"] + 1:
+    for item in sorted(
+        candidates,
+        key=lambda value: (
+            value["chapter_seq"] if value["chapter_seq"] is not None else value["left"],
+            value["left"],
+            value["right"],
+        ),
+    ):
+        if merged and merged[-1]["chapter_key"] == item["chapter_key"] and item["left"] <= merged[-1]["right"] + 1:
             merged[-1]["right"] = max(merged[-1]["right"], item["right"])
             merged[-1]["highlights"].extend(item["highlights"])
         else:
@@ -82,15 +126,19 @@ def main() -> None:
         "> 仅包含与微信读书划线命中的局部段落。引用为微信读书逐字原文，电子书上下文来自已对齐版本。",
         "",
     ]
-    chapter_groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    chapter_order: list[str] = []
+    chapter_groups: dict[tuple[int | None, str], list[dict[str, Any]]] = defaultdict(list)
+    chapter_order: list[tuple[int | None, str]] = []
+    chapter_titles: dict[tuple[int | None, str], str] = {}
     for item in merged:
-        if item["chapter"] not in chapter_groups:
-            chapter_order.append(item["chapter"])
-        chapter_groups[item["chapter"]].append(item)
-    for chapter in chapter_order:
+        key = item["chapter_key"]
+        if key not in chapter_groups:
+            chapter_order.append(key)
+            chapter_titles[key] = item["chapter"]
+        chapter_groups[key].append(item)
+    for key in chapter_order:
+        chapter = chapter_titles[key]
         lines.extend([f"## {chapter or '未命名章节'}", ""])
-        for block_number, block in enumerate(chapter_groups[chapter], 1):
+        for block_number, block in enumerate(chapter_groups[key], 1):
             lines.extend([f"### 上下文 {block_number}", "", "**对应划线**", ""])
             seen: set[str] = set()
             for highlight in block["highlights"]:
@@ -114,7 +162,7 @@ def main() -> None:
                 lines.extend([f"**{location}**", text, ""])
                 used += len(text)
     if unmatched:
-        lines.extend(["## 未匹配划线", ""])
+        lines.extend(["## 未匹配划线（依据有限）", "", "> 以下划线未在当前电子书中定位到可靠原文段落，当前仅含平台划线，依据有限。", ""])
         for item in unmatched:
             lines.extend([f"`{item.get('bookmark_id')}`", quote_markdown(str(item.get("text", ""))), ""])
 

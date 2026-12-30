@@ -10,6 +10,7 @@ import sys
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 
 
@@ -33,23 +34,140 @@ def stable_fingerprint(value: dict[str, Any]) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def unwrap_reviews(payload: dict[str, Any]) -> list[dict[str, Any]]:
-    reviews = payload.get("reviews", [])
-    if not isinstance(reviews, list):
-        die("reviews JSON must contain a reviews array")
-    if payload.get("hasMore"):
-        die("reviews JSON is incomplete (hasMore=1); fetch every page before syncing")
-    total = payload.get("totalCount")
-    if isinstance(total, int) and total > len(reviews):
-        die(f"reviews JSON is incomplete ({len(reviews)}/{total}); fetch every page before syncing")
-    normalized: list[dict[str, Any]] = []
-    for item in reviews:
-        if not isinstance(item, dict):
-            continue
-        review = item.get("review", item)
+# Mirror WeReadClient.fetch_all_reviews without importing the optional application.
+# Offline batches map each requested synckey to the corresponding response.
+def fetch_all_reviews(
+    pages: dict[str, Any], book_id: str, max_pages: int = 40, *, resume: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """仅接续同一本书从首页开始的累计结果，单独的末页不能证明全书完整。"""
+    prior = resume or {}
+    if resume is not None and (prior.get("book_id") != str(book_id)
+                               or prior.get("is_complete") is not False
+                               or not isinstance(prior.get("next_cursor"), int)):
+        raise ValueError("续传记录与当前书目不符，请从首页重新同步。")
+    cursor = prior.get("next_cursor", 0)
+    seen = set(prior.get("visited_cursors", []))
+    total = prior.get("totalCount", 0)
+    collected: dict[str, dict[str, Any]] = {}
+
+    def result(reason: str = "") -> dict[str, Any]:
+        return {
+            "book_id": str(book_id), "reviews": list(collected.values()),
+            "totalCount": max(total, len(collected)), "hasMore": int(bool(reason)),
+            "is_complete": not reason, "truncated_reason": reason,
+            "next_cursor": cursor if reason else None, "visited_cursors": sorted(seen),
+        }
+
+    for entry in prior.get("reviews", []):
+        collected[str(entry.get("review", entry)["reviewId"])] = entry
+    for _ in range(max_pages):
+        try:
+            data = pages[str(cursor)]
+        except KeyError:
+            return result("interrupted")
+        if not isinstance(data, dict) or not isinstance(data.get("reviews"), list):
+            return result("invalid_page")
+        more = data.get("hasMore")
+        if more not in (0, 1, "0", "1"):
+            return result("invalid_page")
+        if "totalCount" in data:
+            if not str(data["totalCount"]).isdecimal():
+                return result("invalid_page")
+            total = max(total, int(data["totalCount"]))
+        for entry in data["reviews"]:
+            review = entry.get("review", entry) if isinstance(entry, dict) else None
+            if not isinstance(review, dict) or not review.get("reviewId"):
+                return result("invalid_review")
+            collected[str(review["reviewId"])] = entry
+        if more in (0, "0"):
+            if len(collected) < total:
+                return result("count_mismatch")
+            return result()
+        if not data["reviews"]:
+            return result("empty_page")
+        if not str(data.get("synckey")).isdecimal():
+            return result("invalid_cursor")
+        next_key = int(data["synckey"])
+        if next_key == cursor:
+            return result("cursor_stalled")
+        if next_key in seen:
+            return result("cursor_repeated")
+        seen.add(cursor)
+        cursor = next_key
+    return result("max_pages")
+
+
+def prepare_sync(
+    bookmarks: dict[str, Any], payload: dict[str, Any], previous: dict[str, Any], checkpoint: Path,
+) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
+    updated = bookmarks.get("updated")
+    highlights = [item for item in (updated if isinstance(updated, list) else [])
+                  if isinstance(item, dict) and item.get("bookmarkId")]
+    book = bookmarks.get("book") or {}
+    ids = {str(value) for value in [book.get("bookId"), payload.get("book_id"),
+                                   *(item.get("bookId") for item in highlights)] if value}
+    if len(ids) != 1:
+        die("Missing or conflicting book_id")
+    book_id = ids.pop()
+    prior_id = previous.get("book_id") or (previous.get("book") or {}).get("bookId")
+    if prior_id and str(prior_id) != book_id:
+        die("State belongs to a different book")
+    saved = None
+    if checkpoint.exists():
+        saved = load_json(checkpoint)
+        digest = saved.pop("checkpoint_sha256", None)
+        if digest != stable_fingerprint(saved) or saved.get("book_id") != book_id:
+            die("Damaged or unrelated checkpoint. Use a separate state path.")
+    if "pages" in payload:
+        if not isinstance(payload["pages"], dict) or not payload.get("book_id"):
+            die("Expected book_id and pages keyed by request cursor")
+        resume = None
+        cursor = payload.get("next_cursor")
+        if cursor is not None:
+            resume = saved or {}
+            if (type(cursor) is not int or cursor < 0 or resume.get("next_cursor") != cursor
+                    or resume.get("book_id") != book_id or resume.get("is_complete") is not False
+                    or not isinstance(resume.get("reviews"), list)):
+                die("Invalid checkpoint. Restart from the first page.")
+        payload = fetch_all_reviews(payload["pages"], book_id, resume=resume)
+
+    raw = payload.get("reviews")
+    by_id = {}
+    for entry in raw if isinstance(raw, list) else []:
+        review = entry.get("review", entry) if isinstance(entry, dict) else None
         if isinstance(review, dict) and review.get("reviewId"):
-            normalized.append(review)
-    return normalized
+            by_id.setdefault(str(review["reviewId"]), review)
+    reviews = list(by_id.values())
+    total = payload.get("totalCount", len(reviews))
+    verified = (
+        payload.get("is_complete") is True and payload.get("hasMore") in (0, "0")
+        and not payload.get("truncated_reason") and payload.get("next_cursor") is None
+        and isinstance(raw, list) and len(raw) == len(reviews)
+        and str(total).isdecimal() and int(total) == len(reviews)
+        and all(str(h.get("markText") or "").strip() for h in highlights)
+        and all(str(r.get("content") or "").strip() or str(r.get("abstract") or "").strip()
+                for r in reviews)
+    )
+    reason = payload.get("truncated_reason") or ("" if verified else "unverified_reviews")
+    if (not isinstance(updated, list) or len(updated) != len(highlights)
+            or bookmarks.get("hasMore", 0) not in (0, "0")):
+        reason = "incomplete_bookmarks"
+    cursor = payload.get("next_cursor")
+    if (payload.get("is_complete") is False and type(cursor) is int and cursor >= 0
+            and isinstance(raw, list) and len(raw) == len(reviews)
+            and str(total).isdecimal() and isinstance(payload.get("visited_cursors"), list)
+            and payload.get("book_id") == book_id):
+        checkpoint.parent.mkdir(parents=True, exist_ok=True)
+        pending = {**payload, "totalCount": int(total)}
+        pending["checkpoint_sha256"] = stable_fingerprint(pending)
+        with NamedTemporaryFile("w", dir=checkpoint.parent, encoding="utf-8", delete=False) as out:
+            json.dump(pending, out, ensure_ascii=False)
+        Path(out.name).replace(checkpoint)
+    else:
+        checkpoint.unlink(missing_ok=True)
+    status = {"book_id": book_id, "is_complete": not reason, "applied": not reason,
+              "truncated_reason": reason, "next_cursor": cursor}
+    return status, highlights, reviews
 
 
 def quote_lines(value: str, prefix: str) -> list[str]:
@@ -136,7 +254,7 @@ def render_markdown(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bookmarks", type=Path, required=True, help="Complete /book/bookmarklist response")
-    parser.add_argument("--reviews", type=Path, required=True, help="Complete, aggregated /review/list/mine response")
+    parser.add_argument("--reviews", type=Path, required=True, help="Verified aggregate or pages keyed by requested synckey")
     parser.add_argument("--state", type=Path, required=True, help="Persistent machine-state JSON")
     parser.add_argument("--changes", type=Path, required=True, help="Diff report for the current sync")
     parser.add_argument("--markdown-out", type=Path, required=True, help="Folded exact-source index")
@@ -144,13 +262,23 @@ def main() -> None:
 
     bookmarks = load_json(args.bookmarks)
     review_payload = load_json(args.reviews)
-    highlights = [item for item in bookmarks.get("updated", []) if isinstance(item, dict) and item.get("bookmarkId")]
-    reviews = unwrap_reviews(review_payload)
+    previous = load_json(args.state) if args.state.is_file() else {}
+    checkpoint = args.state.with_name(args.state.name + ".resume.json")
+    paths = (args.state, args.changes, args.markdown_out, args.bookmarks, args.reviews, checkpoint)
+    if len({path.resolve() for path in paths}) != len(paths):
+        die("Use separate paths for inputs, outputs and checkpoint")
+    status, highlights, reviews = prepare_sync(bookmarks, review_payload, previous, checkpoint)
+    if not status["is_complete"]:
+        report = {"ok": True, **status, "added": [], "modified": [], "deleted": []}
+        args.changes.parent.mkdir(parents=True, exist_ok=True)
+        args.changes.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps(report, ensure_ascii=False))
+        return
     chapters = [item for item in bookmarks.get("chapters", []) if isinstance(item, dict)]
     chapter_titles = {str(item.get("chapterUid")): str(item.get("title", "")) for item in chapters}
     highlight_keys = {
         (str(item.get("chapterUid", "")), str(item.get("range", ""))): str(item.get("bookmarkId"))
-        for item in highlights
+        for item in highlights if item.get("chapterUid") and item.get("range")
     }
 
     evidence: dict[str, dict[str, Any]] = {}
@@ -184,7 +312,6 @@ def main() -> None:
         value["fingerprint"] = stable_fingerprint(value)
         evidence[f"thought:{review_id}"] = value
 
-    previous = load_json(args.state) if args.state.is_file() else {}
     previous_evidence = previous.get("evidence", {}) if isinstance(previous.get("evidence", {}), dict) else {}
     added = sorted(set(evidence) - set(previous_evidence))
     deleted = sorted(set(previous_evidence) - set(evidence))
@@ -207,12 +334,13 @@ def main() -> None:
         "schema_version": 1,
         "updated_at": timestamp,
         "book": book,
+        "book_id": status["book_id"],
         "evidence": evidence,
     }
     changes = {
         "schema_version": 1,
         "synced_at": timestamp,
-        "book_id": book.get("bookId") or (highlights[0].get("bookId") if highlights else None),
+        **status,
         "summary": {
             "current_evidence": len(evidence),
             "added": len(added),
@@ -233,7 +361,7 @@ def main() -> None:
         render_markdown(chapters, highlights, reviews, highlight_keys),
         encoding="utf-8",
     )
-    print(json.dumps({"ok": True, **changes["summary"], "state": str(args.state.resolve())}, ensure_ascii=False, indent=2))
+    print(json.dumps({"ok": True, **status, **changes["summary"], "state": str(args.state.resolve())}, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

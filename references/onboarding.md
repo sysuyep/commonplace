@@ -21,6 +21,18 @@
 
 严禁将密钥、个人划线或私有配置提交至公开仓库，也严禁在对话或日志中打印明文密钥。
 
+## 环境变量优先级规则
+
+进程中设置的非空环境变量始终优先于 `~/.commonplace/config.json` 中同名的非空持久配置，仅在当前进程运行时生效，绝不写回磁盘文件。配置页面与设置接口通过 `env_overrides` 字段名列表提示当前被环境变量覆盖的项目，不暴露明文密钥。各项配置的优先级顺序如下：
+
+- `llm.api_key`：`COMMONPLACE_LLM_API_KEY` > `READING_SYNTHESIS_LLM_API_KEY` > `OPENAI_API_KEY`
+- `llm.base_url`：`COMMONPLACE_LLM_BASE_URL` > `READING_SYNTHESIS_LLM_BASE_URL` > `OPENAI_BASE_URL`
+- `llm.model`：`COMMONPLACE_LLM_MODEL` > `READING_SYNTHESIS_LLM_MODEL` > `OPENAI_MODEL`
+- `weread.api_key`：`COMMONPLACE_WEREAD_API_KEY` > `WEREAD_API_KEY`
+- `exporters.notion_token`：`COMMONPLACE_NOTION_TOKEN` > `COMMONPLACE_NOTION_API_KEY` > `NOTION_API_KEY`
+- `exporters.notion_books_db_id`：`COMMONPLACE_NOTION_BOOKS_DB_ID` > `NOTION_BOOKS_DB_ID`
+- `exporters.flomo_webhook_url`：`COMMONPLACE_FLOMO_WEBHOOK_URL` > `FLOMO_WEBHOOK_URL`
+
 ## 一、常用阅读平台（可多选）
 
 向用户确认平时使用的阅读平台及偏好导入方式：
@@ -39,7 +51,7 @@
 
 确认整理后的正式笔记保存到哪里（底层统一使用标准 Markdown 与 YAML `主题` 标签，导出时按目标工具自动适配）：
 
-- **Obsidian / 本地 Markdown 文件夹**：填写笔记保存目录绝对路径（例如 Obsidian 库中的 `阅读` 文件夹）。更新文档时只更新自动生成部分，保留文末 `## 我的补充` 手写区。
+- **Obsidian / 本地 Markdown 文件夹**：填写唯一最终笔记目录的绝对路径（例如 Obsidian 库中的 `阅读` 文件夹）。书斋设定与 Obsidian 导出共用这一目录，不再额外拼接双层「阅读/阅读」；变更目录或检测到旧嵌套目录时，系统只提示差异清单，不自动移动用户文件。更新文档时只更新自动生成部分，保留文末 `## 我的补充` 手写区。
 - **Notion**：可选填写 Notion Integration Token（或环境变量 `NOTION_API_KEY`）及目标书库 Database ID。
 - **印象笔记 / Word / Bear**：指定本地导出目录，生成 `.enex`、`.docx` 或通用 Markdown 文件。
 - **flomo**：可选填写 Webhook 地址推送精选卡片，留空时导出为本地文本文件。
