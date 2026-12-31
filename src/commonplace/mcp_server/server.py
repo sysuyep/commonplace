@@ -9,8 +9,21 @@ from pathlib import Path
 from typing import Any
 
 from .. import __version__
-from ..config import get_app_paths, load_app_config, load_providers_config
-from ..context import build_l1_context_pack, identify_ambiguous_highlights
+from ..config import (
+    add_ignored_book,
+    get_app_paths,
+    load_app_config,
+    load_providers_config,
+    resolve_notes_dir,
+    restore_books,
+)
+from ..context import (
+    align_book_evidence_with_ebook,
+    attach_context_snippet,
+    build_l1_context_pack,
+    identify_ambiguous_highlights,
+    record_paper_book_capture,
+)
 from ..demo import seed_demo_library
 from ..exporters import (
     execute_enex_export,
@@ -27,7 +40,7 @@ from ..exporters import (
     preview_obsidian_export,
 )
 from ..gallery import build_gallery_from_repo, build_gallery_from_vault, write_gallery_html
-from ..ingestors import auto_parse_input, read_apple_books_sqlite, sync_book_payload
+from ..ingestors import auto_parse_input, read_apple_books_sqlite, sync_book_payloads
 from ..sources import resolve_all_book_sources
 from ..storage import Database, LibraryRepository
 from ..synthesis import (
@@ -48,6 +61,72 @@ TOOLS_SPEC: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {},
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "remove_book",
+        "description": "可撤销地隐藏指定书目（加入忽略清单，不删除数据库记录与笔记原件），可通过 restore_book 随时恢复。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "book_id": {"type": "string", "description": "本地书库中的书籍 ID"},
+                "external_id": {"type": "string", "description": "可选：原平台书籍编号"},
+                "title": {"type": "string", "description": "可选：书名"},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "restore_book",
+        "description": "根据书目编号、来源编号或书名恢复隐藏的书目，也可明确选择恢复全部。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "book_id": {"type": "string"}, "external_id": {"type": "string"},
+                "title": {"type": "string"}, "all": {"type": "boolean", "default": False},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "align_book_fulltext",
+        "description": "使用用户本地自有电子书（EPUB/PDF/无加密 AZW3）对齐全书个人划线，返回完整匹配率、覆盖率与版本确认状态；匹配率低于 55% 自动拒绝，55%–85% 需显式传 confirmed=true 后才写入 L3 语境，重复执行幂等去重。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "book_id": {"type": "string", "description": "本地书库中的书籍 ID"},
+                "ebook_path": {"type": "string", "description": "本地电子书文件绝对路径"},
+                "before": {"type": "integer", "default": 2, "description": "每条划线前附带段落数"},
+                "after": {"type": "integer", "default": 3, "description": "每条划线后附带段落数"},
+                "max_attach": {"type": "integer", "description": "可选：写入语境的条数上限，省略时默认覆盖全部命中划线"},
+                "confirmed": {"type": "boolean", "default": False, "description": "当版本处于 55%–85% 部分匹配区间时，传 true 确认写入语境"},
+            },
+            "required": ["book_id", "ebook_path"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "patch_book_context",
+        "description": "为单条划线补充局部前后文（L2_snippet）或记录单条纸质书拍照/手工摘录语境（L4_photo_voice），只更新该条目的语境来源与覆盖状态，不篡改其余未匹配条目的依据有限状态。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "book_id": {"type": "string", "description": "本地书库中的书籍 ID"},
+                "evidence_id": {"type": "string", "description": "可选：关联的具体划线 ID"},
+                "snippet_text": {"type": "string", "description": "补充的前后文段落内容"},
+                "source_label": {"type": "string", "default": "", "description": "语境来源说明"},
+                "context_level": {
+                    "type": "string",
+                    "enum": ["L2_snippet", "L4_photo_voice"],
+                    "default": "L2_snippet",
+                },
+                "quote_text": {"type": "string", "default": "", "description": "可选：新增纸质书摘录原文（与 snippet_text 配合写入 L4）"},
+                "thought_text": {"type": "string", "default": "", "description": "可选：纸质书摘录对应的个人想法"},
+                "chapter_title": {"type": "string", "default": "纸质书摘录"},
+                "page_location": {"type": "string", "default": ""},
+            },
+            "required": ["book_id"],
             "additionalProperties": False,
         },
     },
@@ -116,9 +195,11 @@ TOOLS_SPEC: list[dict[str, Any]] = [
                 },
                 "threads": {
                     "type": "array",
+                    "description": "可选：未设置 clear_threads=true 时省略不改动现有全部思考主线与跨书关联；传入非空列表时原地更新、新增或移除主线",
                     "items": {
                         "type": "object",
                         "properties": {
+                            "id": {"type": "string"},
                             "order_no": {"type": "integer"},
                             "title": {"type": "string"},
                             "evidence_ids": {"type": "array", "items": {"type": "string"}},
@@ -128,9 +209,19 @@ TOOLS_SPEC: list[dict[str, Any]] = [
                         "required": ["title", "prose_markdown"],
                     },
                 },
+                "clear_threads": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "仅当明确需要清空全部已有思考主线时设为 true（可省略 threads 或传入空列表）；默认 false 防止空列表静默清空",
+                },
+                "remove_thread_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "可选：按主线编号精确删除指定思考主线，其余主线及关联保持不变",
+                },
                 "scan_cross_links": {"type": "boolean", "default": True},
             },
-            "required": ["book_id", "threads"],
+            "required": ["book_id"],
         },
     },
     {
@@ -185,6 +276,9 @@ TOOLS_SPEC: list[dict[str, Any]] = [
                 "preview_only": {"type": "boolean", "default": False},
                 "include_canvas": {"type": "boolean", "default": True},
                 "output_dir": {"type": "string", "default": ""},
+                "skip_uncertain": {"type": "boolean", "default": False, "description": "flomo 断点续传时跳过上次超时且人工已确认到达的卡片"},
+                "resend_uncertain": {"type": "boolean", "default": False, "description": "flomo 断点续传时重发上次超时且人工确认未送达的卡片"},
+                "force_resend_uncertain": {"type": "boolean", "default": False, "description": "Notion 远端核对不可用时强制重发不确定批次"},
             },
             "required": ["book_id", "target"],
         },
@@ -287,7 +381,131 @@ class ReadingSynthesisMCPServer:
 
     def call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name == "list_books":
-            return {"ok": True, "books": self.repo.list_books()}
+            return {"ok": True, "books": self.repo.list_visible_books()}
+
+        if name == "remove_book":
+            book_id = str(args.get("book_id") or "").strip()
+            external_id = str(args.get("external_id") or "").strip()
+            title = str(args.get("title") or "").strip()
+            if not (book_id or external_id or title):
+                raise ValueError("请提供 book_id、external_id 或 title 中的至少一项。")
+            author = ""
+            if book_id:
+                book = self.repo.get_book(book_id)
+                if not book:
+                    raise ValueError(f"未找到书籍：{book_id}")
+                external_id = external_id or str(book.get("external_book_id") or "")
+                title = title or str(book.get("title_clean") or book.get("title") or "")
+                author = str(book.get("author") or "")
+            updated = add_ignored_book(
+                self.paths,
+                book_id=book_id,
+                external_id=external_id,
+                title=title,
+                author=author,
+                source_mode="library",
+            )
+            return {
+                "ok": True,
+                "removed": {
+                    "book_id": book_id,
+                    "external_id": external_id,
+                    "title": title,
+                    "deleted_from_db": False,
+                },
+                "ignored_books": updated,
+                "available_actions": ["restore_book", "list_books"],
+                "message": "已将该书移出可见列表并加入隐藏清单，原数据库记录与笔记文件保留，可随时调用 restore_book 恢复。",
+            }
+
+        if name == "restore_book":
+            res = restore_books(self.paths, book_id=str(args.get("book_id") or ""),
+                                external_id=str(args.get("external_id") or ""),
+                                title=str(args.get("title") or ""), restore_all=args.get("all") is True)
+            return {**res, "available_actions": ["list_books", "prepare_book_context"]}
+
+        if name == "align_book_fulltext":
+            book_id = str(args["book_id"])
+            ebook_path = Path(str(args["ebook_path"]))
+            max_attach_raw = args.get("max_attach")
+            max_attach = int(max_attach_raw) if max_attach_raw is not None else None
+            res = align_book_evidence_with_ebook(
+                self.repo,
+                book_id=book_id,
+                ebook_path=ebook_path,
+                cache_root=self.paths.book_cache_dir,
+                before=int(args.get("before", 2)),
+                after=int(args.get("after", 3)),
+                max_attach=max_attach,
+                confirmed=bool(args.get("confirmed", False)),
+            )
+            actions = (
+                ["align_book_fulltext(confirmed=true)", "patch_book_context"]
+                if res.get("requires_confirmation")
+                else ["prepare_book_context", "patch_book_context", "save_book_synthesis"]
+            )
+            return {**res, "available_actions": actions}
+
+        if name == "patch_book_context":
+            book_id = str(args["book_id"])
+            book = self.repo.get_book(book_id)
+            if not book:
+                raise ValueError(f"未找到书籍：{book_id}")
+            evidence_id = str(args.get("evidence_id") or "").strip() or None
+            snippet_text = str(args.get("snippet_text") or "").strip()
+            quote_text = str(args.get("quote_text") or "").strip()
+            thought_text = str(args.get("thought_text") or "").strip()
+            level = str(args.get("context_level") or "L2_snippet")
+            source_label = str(args.get("source_label") or "").strip()
+
+            if quote_text and not evidence_id:
+                cap = record_paper_book_capture(
+                    self.repo,
+                    book_id=book_id,
+                    quote_text=quote_text,
+                    thought_text=thought_text,
+                    chapter_title=str(args.get("chapter_title") or "纸质书摘录"),
+                    page_location=str(args.get("page_location") or ""),
+                    surrounding_context=snippet_text,
+                )
+                evidence_id = cap.get("evidence_id")
+                block = cap.get("context_block")
+            else:
+                if not snippet_text:
+                    raise ValueError("补充语境内容 snippet_text 不能为空。")
+                if evidence_id and not any(ev["id"] == evidence_id for ev in (book.get("evidence") or [])):
+                    raise ValueError(f"书籍中未找到指定划线：{evidence_id}")
+                if level == "L4_photo_voice":
+                    block = self.repo.add_context_block(
+                        book_id=book_id,
+                        evidence_id=evidence_id,
+                        context_level="L4_photo_voice",
+                        source_label=source_label or "手工补录纸书语境",
+                        content_text=snippet_text,
+                    )
+                else:
+                    block = attach_context_snippet(
+                        self.repo,
+                        book_id=book_id,
+                        evidence_id=evidence_id,
+                        snippet_text=snippet_text,
+                        source_label=source_label or "用户阅读器局部补段",
+                    )
+
+            updated = self.repo.get_book(book_id) or book
+            ev_item = (
+                next((ev for ev in (updated.get("evidence") or []) if ev["id"] == evidence_id), None)
+                if evidence_id
+                else None
+            )
+            return {
+                "ok": True,
+                "book_id": book_id,
+                "context_block": block,
+                "evidence_item": ev_item,
+                "context_coverage": updated.get("context_coverage") or {},
+                "available_actions": ["prepare_book_context", "align_book_fulltext", "save_book_synthesis"],
+            }
 
         if name == "import_reading_notes":
             if args.get("apple_books"):
@@ -310,10 +528,10 @@ class ReadingSynthesisMCPServer:
                     title_hint=str(args.get("title_hint") or ""),
                     author_hint=str(args.get("author_hint") or ""),
                 )
-            diffs = [asdict(sync_book_payload(self.repo, p)) for p in payloads]
-            if len(self.repo.list_books()) >= 2:
+            result = sync_book_payloads(self.repo, payloads)
+            if result["imported_count"] and len(self.repo.list_visible_books()) >= 2:
                 scan_cross_book_resonance(self.repo, llm_config=None)
-            return {"ok": True, "imported_count": len(diffs), "results": diffs}
+            return result
 
         if name == "resolve_book_sources":
             book_id = str(args["book_id"])
@@ -349,6 +567,11 @@ class ReadingSynthesisMCPServer:
                     "chapter_title": ev["chapter_title"],
                     "quote_text": ev["quote_text"],
                     "thought_text": ev["thought_text"],
+                    "has_context": bool(ev.get("has_context")),
+                    "context_status": str(ev.get("context_status") or "limited_evidence"),
+                    "context_sources": list(ev.get("context_sources") or []),
+                    "limited_evidence": bool(ev.get("limited_evidence", True)),
+                    "basis_note": str(ev.get("basis_note") or ""),
                 }
                 for ev in (book.get("evidence") or [])
             ]
@@ -358,6 +581,7 @@ class ReadingSynthesisMCPServer:
                 "title": book["title"],
                 "author": book["author"],
                 "context_level": book["context_level"],
+                "context_coverage": book.get("context_coverage") or l1_pack.get("context_coverage") or {},
                 "themes": book.get("themes") or [],
                 "research_markdown": book.get("research_markdown") or "",
                 "chapters": [ch.get("title") or "" for ch in (book.get("chapters") or [])],
@@ -366,36 +590,61 @@ class ReadingSynthesisMCPServer:
                 "context_blocks": book.get("context_blocks") or [],
                 "evidence_count": len(all_evidence),
                 "evidence": all_evidence,
+                "available_actions": ["align_book_fulltext", "patch_book_context", "save_book_synthesis"],
             }
 
         if name == "save_book_synthesis":
             book_id = str(args["book_id"])
-            if not self.repo.get_book(book_id):
+            existing_book = self.repo.get_book(book_id)
+            if not existing_book:
                 raise ValueError(f"未找到书籍：{book_id}")
             raw_themes = args.get("themes")
             raw_intro = str(args.get("intro") or "").strip()
             if raw_intro:
                 self.repo.update_book_fields(book_id, intro=raw_intro)
+
+            remove_ids = args.get("remove_thread_ids")
+            deleted_thread_ids: list[str] = []
+            if isinstance(remove_ids, list) and remove_ids:
+                deleted_thread_ids = self.repo.delete_threads_by_ids(book_id, remove_ids)
+
+            raw_threads = args.get("threads")
+            clear_threads = bool(args.get("clear_threads", False))
+            threads_arg: list[dict[str, Any]] | None = list(raw_threads) if isinstance(raw_threads, list) else None
+            threads_preserved = False
+            warning_msg = ""
+            if threads_arg is not None and len(threads_arg) == 0 and not clear_threads and existing_book.get("threads"):
+                threads_preserved = True
+                warning_msg = "传入空主线列表且未设置 clear_threads=true，已保留原有思考主线与跨书关联。"
+
             saved_threads = self.repo.replace_threads(
                 book_id,
-                list(args.get("threads") or []),
+                threads_arg,
                 overview_markdown=args.get("overview_markdown"),
                 conclusion_markdown=args.get("conclusion_markdown"),
                 research_markdown=args.get("research_markdown"),
                 themes=list(raw_themes) if isinstance(raw_themes, list) else None,
+                clear_threads=clear_threads,
             )
             updated_book = self.repo.get_book(book_id) or {}
             scan_res = None
             if args.get("scan_cross_links", True) and len(self.repo.list_books()) >= 2:
                 scan_res = scan_cross_book_resonance(self.repo, llm_config=None)
-            return {
+            payload: dict[str, Any] = {
                 "ok": True,
                 "book_id": book_id,
                 "thread_count": len(saved_threads),
+                "thread_ids": [t["id"] for t in saved_threads],
                 "themes": updated_book.get("themes") or [],
                 "has_research_markdown": bool(updated_book.get("research_markdown")),
                 "cross_links_scanned": scan_res["scanned_candidates"] if scan_res else 0,
             }
+            if deleted_thread_ids:
+                payload["deleted_thread_ids"] = deleted_thread_ids
+            if threads_preserved:
+                payload["threads_preserved"] = True
+                payload["warning"] = warning_msg
+            return payload
 
         if name == "query_cross_book_links":
             if args.get("promote_title"):
@@ -444,18 +693,33 @@ class ReadingSynthesisMCPServer:
             target = str(args["target"]).lower()
             preview_only = bool(args.get("preview_only", False))
             include_canvas = bool(args.get("include_canvas", True))
-            cfg = load_app_config(self.paths).get("exporters") or {}
+            full_cfg = load_app_config(self.paths)
+            cfg = full_cfg.get("exporters") or {}
             topics = self.repo.list_topic_cards()
-            all_books = self.repo.list_books()
+            needed_ids = {
+                bid
+                for t in topics
+                if book["id"] in (t.get("source_book_ids") or [])
+                for bid in (t.get("source_book_ids") or [])
+            }
+            all_books = [
+                book if b["id"] == book["id"] else (self.repo.get_book(b["id"]) or b if b["id"] in needed_ids else b)
+                for b in self.repo.list_books()
+            ]
             cross_links = self.repo.list_cross_links()
             out_dir = Path(str(args["output_dir"])).expanduser() if args.get("output_dir") else self.paths.exports_dir
 
             if preview_only:
                 if target == "obsidian":
+                    resolution = resolve_notes_dir(
+                        full_cfg,
+                        vault_override=str(args.get("output_dir") or "").strip() or None,
+                    )
                     prev = preview_obsidian_export(
                         book,
-                        vault_path=str(cfg.get("obsidian_vault") or ""),
-                        folder_name=str(cfg.get("obsidian_folder") or "阅读"),
+                        vault_path=str(resolution.notes_dir or ""),
+                        folder_name=resolution.relative_folder,
+                        notes_dir=resolution.notes_dir,
                         topics=topics,
                         all_books=all_books,
                         cross_links=cross_links,
@@ -478,12 +742,15 @@ class ReadingSynthesisMCPServer:
                 return {"ok": True, "preview": asdict(prev)}
 
             if target == "obsidian":
-                vault_raw = str(args.get("output_dir") or cfg.get("obsidian_vault") or "").strip()
-                target_root = Path(vault_raw).expanduser() if vault_raw else (out_dir / "obsidian")
+                resolution = resolve_notes_dir(
+                    full_cfg,
+                    vault_override=str(args.get("output_dir") or "").strip() or None,
+                    fallback_dir=out_dir / "obsidian",
+                )
                 res = execute_obsidian_export(
                     book,
-                    target_root=target_root,
-                    folder_name=str(cfg.get("obsidian_folder") or "阅读"),
+                    notes_dir=resolution.notes_dir,
+                    canvas_folder=resolution.relative_folder,
                     topics=topics,
                     all_books=all_books,
                     cross_links=cross_links,
@@ -494,12 +761,17 @@ class ReadingSynthesisMCPServer:
                     book,
                     token=str(cfg.get("notion_token") or ""),
                     database_id=str(cfg.get("notion_books_db_id") or ""),
+                    repo=self.repo,
+                    force_resend_uncertain=bool(args.get("force_resend_uncertain", False)),
                 )
             elif target == "flomo":
                 res = execute_flomo_export(
                     book,
                     webhook_url=str(cfg.get("flomo_webhook_url") or ""),
                     fallback_dir=out_dir / "flomo",
+                    repo=self.repo,
+                    skip_uncertain=bool(args.get("skip_uncertain", False)),
+                    resend_uncertain=bool(args.get("resend_uncertain", False)),
                 )
             elif target == "evernote_enex":
                 res = execute_enex_export(book, output_dir=out_dir / "enex")

@@ -20,7 +20,8 @@ async function requestJson(url, init) {
     parsed = null;
   }
   if (!resp.ok || !parsed?.ok) {
-    throw new Error(parsed?.error || `请求失败（状态码 ${resp.status}）`);
+    const reason = typeof parsed?.error === 'string' && parsed.error.trim();
+    throw new Error(reason || (resp.status === 403 ? '当前书库不允许此操作。' : `请求失败（状态码 ${resp.status}）`));
   }
   return parsed.data;
 }
@@ -77,23 +78,29 @@ function LampLogoSvg(size = 24, inheritColor = false) {
   );
 }
 
-function ChevronDownSvg() {
+function SettingsSvg() {
   return h(
     'svg',
     {
-      width: 12,
-      height: 12,
+      className: 'source-trigger-icon',
+      width: 15,
+      height: 15,
       viewBox: '0 0 24 24',
       fill: 'none',
       stroke: 'currentColor',
-      strokeWidth: 2,
+      strokeWidth: 1.85,
+      strokeLinecap: 'round',
+      strokeLinejoin: 'round',
       'aria-hidden': 'true',
     },
-    h('path', { d: 'M6 9l6 6 6-6', strokeLinecap: 'round', strokeLinejoin: 'round' })
+    h('circle', { cx: 12, cy: 12, r: 3 }),
+    h('path', {
+      d: 'M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z',
+    })
   );
 }
 
-function TrashSvg() {
+function HideSvg() {
   return h(
     'svg',
     {
@@ -106,7 +113,7 @@ function TrashSvg() {
       'aria-hidden': 'true',
     },
     h('path', {
-      d: 'M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6',
+      d: 'M4 12h16',
       strokeLinecap: 'round',
       strokeLinejoin: 'round',
     })
@@ -117,12 +124,12 @@ function RefreshSvg({ spinning }) {
   return h(
     'svg',
     {
-      width: 14,
-      height: 14,
+      width: 15,
+      height: 15,
       viewBox: '0 0 24 24',
       fill: 'none',
       stroke: 'currentColor',
-      strokeWidth: 1.9,
+      strokeWidth: 1.85,
       className: spinning ? 'spin' : undefined,
       'aria-hidden': 'true',
     },
@@ -723,6 +730,7 @@ function RibbonShelfList({ books, useStack, showThemePill, onOpenBook, onRemoveB
             onOpenBook(book.id);
           },
           onKeyDown: (e) => {
+            if (e.target !== e.currentTarget) return;
             if (e.key === 'Enter' || e.key === ' ') {
               e.preventDefault();
               onOpenBook(book.id);
@@ -757,14 +765,14 @@ function RibbonShelfList({ books, useStack, showThemePill, onOpenBook, onRemoveB
           {
             type: 'button',
             className: 'ribbon-remove-btn',
-            title: '移出书架',
+            title: '移出书架，可随时恢复',
             'aria-label': `移出《${book.title}》`,
             onClick: (e) => {
               e.stopPropagation();
               onRemoveBook(book);
             },
           },
-          h(TrashSvg)
+          h(HideSvg)
         ),
         h(
           'div',
@@ -801,11 +809,50 @@ function RibbonShelfList({ books, useStack, showThemePill, onOpenBook, onRemoveB
   );
 }
 
+function getLegacyDirKindLabel(kind) {
+  if (kind === 'legacy_nested_dir') return '旧嵌套目录';
+  if (kind === 'previous_notes_dir') return '原笔记目录';
+  return '相关目录';
+}
+
+function getLegacyDirCount(item) {
+  const files = Array.isArray(item.note_files)
+    ? item.note_files.map((f) => String(f || '').trim()).filter(Boolean)
+    : [];
+  return typeof item.note_count === 'number' && item.note_count > 0
+    ? item.note_count
+    : files.length;
+}
+
+function buildDirNoticeSummary(validLegacyDirs, extraWarnings) {
+  if (validLegacyDirs.length === 1) {
+    const first = validLegacyDirs[0];
+    const label = getLegacyDirKindLabel(first.kind);
+    const count = getLegacyDirCount(first);
+    return count > 0
+      ? `${label}含 ${count} 份笔记（未移动）`
+      : `${label}存在笔记差异（未移动）`;
+  }
+  if (validLegacyDirs.length > 1) {
+    const totalCount = validLegacyDirs.reduce((sum, item) => sum + getLegacyDirCount(item), 0);
+    return totalCount > 0
+      ? `发现 ${validLegacyDirs.length} 处旧目录共 ${totalCount} 份笔记（未移动）`
+      : `发现 ${validLegacyDirs.length} 处目录差异（未移动）`;
+  }
+  if (extraWarnings.length === 1) {
+    return extraWarnings[0];
+  }
+  return `目录差异提示（${extraWarnings.length} 条）`;
+}
+
 function FolderModal({
   open,
   currentVaultDir,
+  currentNotesDir = '',
+  legacyDirs = [],
+  directoryWarnings = [],
   sourceMode,
-  demoMode,
+  demoMode: _demoMode,
   saving,
   errorText,
   ignoredEntries = [],
@@ -815,11 +862,17 @@ function FolderModal({
   onRestoreEntry,
   onRestoreAllIgnored,
 }) {
-  const [inputPath, setInputPath] = useState(currentVaultDir);
+  const effectiveNotesDir = String(currentNotesDir || currentVaultDir || '').trim();
+  const [inputPath, setInputPath] = useState(effectiveNotesDir);
+  const [scrolled, setScrolled] = useState(false);
+  const inputRef = useRef(null);
 
   useEffect(() => {
-    if (open) setInputPath(currentVaultDir);
-  }, [open, currentVaultDir]);
+    if (open) {
+      setInputPath(effectiveNotesDir);
+      setScrolled(false);
+    }
+  }, [open, effectiveNotesDir]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -833,17 +886,40 @@ function FolderModal({
   if (!open) return null;
 
   const isVault = sourceMode === 'vault';
-  const canRestoreImmediately = isVault || Boolean(demoMode);
   const isBusy = saving || Boolean(restoringKey);
+  const canResetDefault = isVault && Boolean(effectiveNotesDir);
+  const validLegacyDirs = Array.isArray(legacyDirs)
+    ? legacyDirs.filter((item) => item && typeof item.path === 'string' && item.path.trim())
+    : [];
+  const coveredMessages = new Set(
+    validLegacyDirs.map((item) => String(item.message || '').trim()).filter(Boolean)
+  );
+  const extraWarnings = Array.isArray(directoryWarnings)
+    ? directoryWarnings
+        .map((w) => String(w || '').trim())
+        .filter((w) => Boolean(w) && !coveredMessages.has(w))
+    : [];
+  const hasDirNotice = validLegacyDirs.length > 0 || extraWarnings.length > 0;
+  const noticeSummaryText = hasDirNotice
+    ? buildDirNoticeSummary(validLegacyDirs, extraWarnings)
+    : '';
 
   const handleSubmit = async (event) => {
     event.preventDefault();
+    if (isBusy) return;
     await onSave(inputPath.trim());
   };
 
   const handleReset = async () => {
+    if (isBusy || !canResetDefault) return;
     setInputPath('');
     await onSave('');
+  };
+
+  const handleClearInput = () => {
+    if (isBusy) return;
+    setInputPath('');
+    inputRef.current?.focus();
   };
 
   return h(
@@ -865,17 +941,8 @@ function FolderModal({
       },
       h(
         'div',
-        { className: 'modal-header' },
-        h(
-          'div',
-          null,
-          h('h2', { className: 'modal-title', id: 'rsFolderModalTitle' }, '书库设置'),
-          h(
-            'p',
-            { className: 'modal-desc' },
-            '配置本地阅读笔记文件夹，或管理已从书架移出的书目。'
-          )
-        ),
+        { className: `modal-header${scrolled ? ' is-scrolled' : ''}` },
+        h('h2', { className: 'modal-title', id: 'rsFolderModalTitle' }, '书库设置'),
         h(
           'button',
           {
@@ -885,157 +952,246 @@ function FolderModal({
             disabled: isBusy,
             'aria-label': '关闭弹窗',
           },
-          h(CloseSvg)
+          h(
+            'svg',
+            {
+              width: 16,
+              height: 16,
+              viewBox: '0 0 16 16',
+              fill: 'none',
+              stroke: 'currentColor',
+              strokeWidth: 1.7,
+              strokeLinecap: 'round',
+              'aria-hidden': 'true',
+            },
+            h('path', { d: 'M4 4l8 8M12 4l-8 8' })
+          )
         )
       ),
       h(
-        'div',
-        { className: 'modal-scroll' },
+        'form',
+        { className: 'modal-form', onSubmit: handleSubmit },
         h(
-          'form',
-          { className: 'modal-body', onSubmit: handleSubmit },
-          h('label', { className: 'field-label', htmlFor: 'rsVaultDirInput' }, '阅读笔记文件夹路径'),
-          h('textarea', {
-            id: 'rsVaultDirInput',
-            className: 'folder-textarea',
-            rows: 2,
-            value: inputPath,
-            onChange: (e) => setInputPath(e.target.value),
-            placeholder: '例如：/Users/用户名/Documents/Obsidian/阅读',
-            disabled: saving,
-            spellCheck: false,
-          }),
+          'div',
+          {
+            className: 'modal-scroll',
+            onScroll: (e) => setScrolled(e.currentTarget.scrollTop > 4),
+          },
           h(
             'div',
-            { className: 'field-hint' },
-            '支持单书 Markdown 笔记、',
-            h('code', null, '主题阅读/'),
-            '（兼容 ',
-            h('code', null, '主题对读/'),
-            '，含 ',
-            h('code', null, '## 思想脉络'),
-            '）与 ',
-            h('code', null, '思辨书单.md'),
-            '。'
+            { className: 'modal-section' },
+            h(
+              'div',
+              { className: 'field-head' },
+              h('label', { className: 'field-label', htmlFor: 'rsVaultDirInput' }, '阅读笔记文件夹')
+            ),
+            h(
+              'div',
+              { className: 'folder-input-wrap' },
+              h('input', {
+                ref: inputRef,
+                id: 'rsVaultDirInput',
+                type: 'text',
+                className: 'folder-path-input',
+                value: inputPath,
+                onChange: (e) => setInputPath(e.target.value),
+                placeholder: '输入笔记文件夹路径，例如 /Users/用户名/Obsidian/阅读',
+                disabled: saving,
+                spellCheck: false,
+                autoComplete: 'off',
+              }),
+              inputPath && !isBusy
+                ? h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'folder-input-clear',
+                      onClick: handleClearInput,
+                      'aria-label': '清空路径',
+                      title: '清空路径',
+                    },
+                    h(
+                      'svg',
+                      {
+                        width: 13,
+                        height: 13,
+                        viewBox: '0 0 16 16',
+                        fill: 'none',
+                        stroke: 'currentColor',
+                        strokeWidth: 1.8,
+                        strokeLinecap: 'round',
+                        'aria-hidden': 'true',
+                      },
+                      h('path', { d: 'M4.5 4.5l7 7M11.5 4.5l-7 7' })
+                    )
+                  )
+                : null
+            ),
+            h('p', { className: 'field-hint' }, '导出与看板读取共用此目录，不再额外拼接子文件夹。'),
+            hasDirNotice
+              ? h(
+                  'details',
+                  { className: 'dir-notice', role: 'status', 'aria-live': 'polite' },
+                  h(
+                    'summary',
+                    { className: 'dir-notice-summary' },
+                    h(
+                      'span',
+                      { className: 'dir-notice-summary-left' },
+                      h('span', { className: 'dir-notice-dot', 'aria-hidden': 'true' }),
+                      h('span', { className: 'dir-notice-title' }, noticeSummaryText)
+                    ),
+                    h(
+                      'span',
+                      { className: 'dir-notice-expand' },
+                      h('span', { className: 'dir-notice-expand-more' }, '查看详情'),
+                      h('span', { className: 'dir-notice-expand-less' }, '收起详情')
+                    )
+                  ),
+                  h(
+                    'div',
+                    { className: 'dir-notice-detail' },
+                    effectiveNotesDir
+                      ? h(
+                          'div',
+                          { className: 'dir-notice-block' },
+                          h('span', { className: 'dir-notice-meta-label' }, '当前生效目录'),
+                          h('code', { className: 'dir-notice-path' }, effectiveNotesDir)
+                        )
+                      : null,
+                    validLegacyDirs.map((item) => {
+                      const files = Array.isArray(item.note_files)
+                        ? item.note_files.map((f) => String(f || '').trim()).filter(Boolean)
+                        : [];
+                      const count = getLegacyDirCount(item);
+                      const sampleFiles = files.slice(0, 5);
+                      return h(
+                        'div',
+                        { key: item.path, className: 'dir-notice-block' },
+                        h(
+                          'div',
+                          { className: 'dir-notice-row-head' },
+                          h('span', { className: 'dir-notice-kind' }, getLegacyDirKindLabel(item.kind)),
+                          h('span', { className: 'dir-notice-count tabular' }, `${count} 份笔记`)
+                        ),
+                        h('code', { className: 'dir-notice-path' }, item.path),
+                        sampleFiles.length > 0
+                          ? h(
+                              'div',
+                              { className: 'dir-notice-files' },
+                              `示例文件：${sampleFiles.join('、')}${count > sampleFiles.length ? ` 等共 ${count} 份` : ''}`
+                            )
+                          : null
+                      );
+                    }),
+                    extraWarnings.map((warning, idx) =>
+                      h(
+                        'div',
+                        { key: `warn-${idx}`, className: 'dir-notice-block' },
+                        h('p', { className: 'dir-notice-warn-text' }, warning)
+                      )
+                    ),
+                    validLegacyDirs.length > 0
+                      ? h('p', { className: 'dir-notice-foot' }, '系统未自动移动上述文件，可按需手动整理。')
+                      : null
+                  )
+                )
+              : null,
+            errorText ? h('div', { className: 'modal-error', role: 'alert' }, errorText) : null
           ),
-          errorText ? h('div', { className: 'modal-error', role: 'alert' }, errorText) : null,
+          ignoredEntries.length > 0
+            ? h(
+                'section',
+                {
+                  className: 'modal-section',
+                  'aria-label': '已隐藏书目管理',
+                },
+                h(
+                  'div',
+                  { className: 'field-head' },
+                  h('span', { className: 'field-label' }, '已隐藏书目'),
+                  ignoredEntries.length > 1
+                    ? h(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'modal-text-action',
+                          disabled: isBusy,
+                          onClick: () => void onRestoreAllIgnored(),
+                        },
+                        restoringKey === '__all__' ? '处理中...' : '全部恢复'
+                      )
+                    : null
+                ),
+                h(
+                  'ul',
+                  { className: 'modal-ignored-list' },
+                  ignoredEntries.map((entry) => {
+                    const rowKey = entry.external_id || entry.book_id || entry.title;
+                    const rowBusy = restoringKey === rowKey || restoringKey === '__all__';
+                    return h(
+                      'li',
+                      { key: rowKey, className: 'modal-ignored-item' },
+                      h(
+                        'div',
+                        { className: 'modal-ignored-meta' },
+                        h('span', { className: 'modal-ignored-book' }, `《${entry.title || entry.external_id || entry.book_id}》`),
+                        entry.author
+                          ? h('span', { className: 'modal-ignored-author' }, entry.author)
+                          : null
+                      ),
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'modal-ignored-restore',
+                          disabled: isBusy,
+                          onClick: () => void onRestoreEntry(entry),
+                        },
+                        rowBusy ? '处理中...' : '恢复显示'
+                      )
+                    );
+                  })
+                )
+              )
+            : null
+        ),
+        h(
+          'div',
+          { className: 'modal-footer' },
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'modal-btn-ghost',
+              onClick: handleReset,
+              disabled: isBusy || !canResetDefault,
+            },
+            '切回默认书库'
+          ),
           h(
             'div',
-            { className: 'modal-actions' },
+            { className: 'modal-footer-right' },
             h(
               'button',
               {
                 type: 'button',
-                className: 'btn-secondary',
-                onClick: handleReset,
-                disabled: saving || !currentVaultDir,
+                className: 'modal-btn-secondary',
+                onClick: onClose,
+                disabled: isBusy,
               },
-              demoMode ? '切换回示例书房' : '切换回默认书库'
+              hasDirNotice ? '关闭' : '取消'
             ),
             h(
-              'div',
-              { className: 'modal-actions-right' },
-              h(
-                'button',
-                { type: 'button', className: 'btn-ghost', onClick: onClose, disabled: isBusy },
-                '取消'
-              ),
-              h(
-                'button',
-                { type: 'submit', className: 'btn-primary', disabled: saving },
-                saving ? '读取中...' : '保存并读取'
-              )
+              'button',
+              {
+                type: 'submit',
+                className: 'modal-btn-primary',
+                disabled: isBusy,
+              },
+              saving ? '保存中...' : '保存设置'
             )
           )
-        ),
-        ignoredEntries.length > 0
-          ? h(
-              'section',
-              {
-                className: 'modal-ignored-section',
-                'aria-label': canRestoreImmediately ? '已隐藏书目管理' : '已移出书目管理',
-              },
-              h(
-                'div',
-                { className: 'modal-ignored-head' },
-                h(
-                  'div',
-                  { className: 'modal-ignored-title' },
-                  h('span', null, canRestoreImmediately ? '已隐藏书目' : '已移出书目'),
-                  h('span', { className: 'modal-ignored-count tabular' }, ignoredEntries.length)
-                ),
-                ignoredEntries.length > 1
-                  ? h(
-                      'button',
-                      {
-                        type: 'button',
-                        className: 'modal-ignored-all-btn',
-                        disabled: Boolean(restoringKey),
-                        onClick: () => void onRestoreAllIgnored(),
-                      },
-                      restoringKey === '__all__'
-                        ? '处理中...'
-                        : canRestoreImmediately
-                          ? '全部恢复'
-                          : '全部解除忽略'
-                    )
-                  : null
-              ),
-              h(
-                'p',
-                { className: 'modal-ignored-hint' },
-                isVault
-                  ? '隐藏仅影响书架展示，不改动本地笔记文件；恢复后立即重新显示。'
-                  : demoMode
-                    ? '隐藏仅影响示例书房展示；恢复后立即重新显示。'
-                    : '移出后的书目在后续同步时不会自动重新导入；解除忽略后，下次同步可重新导入。'
-              ),
-              h(
-                'ul',
-                { className: 'modal-ignored-list' },
-                ignoredEntries.map((entry) => {
-                  const rowKey = entry.external_id || entry.book_id || entry.title;
-                  const rowBusy = restoringKey === rowKey || restoringKey === '__all__';
-                  return h(
-                    'li',
-                    { key: rowKey, className: 'modal-ignored-item' },
-                    h(
-                      'div',
-                      { className: 'modal-ignored-meta' },
-                      h('span', { className: 'modal-ignored-book' }, `《${entry.title}》`),
-                      entry.author
-                        ? h('span', { className: 'modal-ignored-author' }, entry.author)
-                        : null
-                    ),
-                    h(
-                      'button',
-                      {
-                        type: 'button',
-                        className: 'modal-ignored-restore',
-                        disabled: Boolean(restoringKey),
-                        onClick: () => void onRestoreEntry(entry),
-                      },
-                      rowBusy ? '处理中...' : canRestoreImmediately ? '恢复显示' : '解除忽略'
-                    )
-                  );
-                })
-              )
-            )
-          : null
-      ),
-      h(
-        'div',
-        { className: 'modal-footer' },
-        h('span', { className: 'modal-footer-note' }, '需要在离线浏览器或独立窗口中打开？'),
-        h(
-          'a',
-          {
-            className: 'ext-link',
-            href: `${API_BASE}/standalone.html`,
-            target: '_blank',
-            rel: 'noopener noreferrer',
-          },
-          '打开单文件离线网页 ↗'
         )
       )
     )
@@ -1834,7 +1990,19 @@ function ThematicReadingView({
     });
   };
 
-  const chapterLabels = ['一', '二', '三', '四'];
+  const supplementParagraphs = useMemo(() => {
+    if (Array.isArray(activeComparison.supplements) && activeComparison.supplements.length > 0) {
+      return activeComparison.supplements.map((s) => String(s || '').trim()).filter(Boolean);
+    }
+    const raw = String(activeComparison.user_notes || '').trim();
+    if (!raw) return [];
+    return raw
+      .split(/\n{2,}/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }, [activeComparison.supplements, activeComparison.user_notes]);
+
+  const chapterLabels = ['一', '二', '三', '四', '五'];
   let secIdx = 0;
   const nextChapter = (name) => `${chapterLabels[secIdx++] ?? String(secIdx)}、${name}`;
 
@@ -2047,7 +2215,7 @@ function ThematicReadingView({
                   )
                 )
               : null,
-            synthesisParagraphs.length > 0 || citationsList.length > 0
+            synthesisParagraphs.length > 0 || supplementParagraphs.length > 0 || citationsList.length > 0
               ? h(
                   'section',
                   null,
@@ -2060,6 +2228,20 @@ function ThematicReadingView({
                           'div',
                           { className: 'essay-subblock' },
                           synthesisParagraphs.map((para, idx) =>
+                            h('p', { key: idx, className: 'essay-p' }, renderCitedText(para))
+                          )
+                        )
+                      )
+                    : null,
+                  supplementParagraphs.length > 0
+                    ? h(
+                        React.Fragment,
+                        null,
+                        h('div', { className: 'chapter-head' }, h('h2', { className: 'chapter-title' }, nextChapter('我的补充'))),
+                        h(
+                          'div',
+                          { className: 'essay-subblock' },
+                          supplementParagraphs.map((para, idx) =>
                             h('p', { key: idx, className: 'essay-p' }, renderCitedText(para))
                           )
                         )
@@ -2319,6 +2501,169 @@ function ThematicReadingView({
   );
 }
 
+function safeExternalUrl(raw) {
+  const s = String(raw || '').trim();
+  return /^https?:\/\/[^\s"'<>]+$/i.test(s) ? s : '';
+}
+
+function renderResearchInline(text) {
+  const nodes = [];
+  const tokenRe = /`([^`]+)`|\*\*([^*]+)\*\*|\*([^*]+)\*|\[([^\]]+)\]\(([^)]+)\)/g;
+  let lastIdx = 0;
+  let match;
+  let k = 0;
+  while ((match = tokenRe.exec(text)) !== null) {
+    if (match.index > lastIdx) {
+      nodes.push(text.slice(lastIdx, match.index));
+    }
+    if (match[1] !== undefined) {
+      nodes.push(h('code', { key: `rc-${k++}`, className: 'research-code' }, match[1]));
+    } else if (match[2] !== undefined) {
+      nodes.push(h('strong', { key: `rb-${k++}` }, match[2]));
+    } else if (match[3] !== undefined) {
+      nodes.push(h('em', { key: `ri-${k++}` }, match[3]));
+    } else if (match[4] !== undefined) {
+      const href = safeExternalUrl(match[5]);
+      if (href) {
+        nodes.push(
+          h(
+            'a',
+            {
+              key: `ra-${k++}`,
+              className: 'research-link',
+              href,
+              target: '_blank',
+              rel: 'noopener noreferrer',
+            },
+            match[4]
+          )
+        );
+      } else {
+        nodes.push(match[4]);
+      }
+    }
+    lastIdx = match.index + match[0].length;
+  }
+  if (lastIdx < text.length) {
+    nodes.push(text.slice(lastIdx));
+  }
+  return nodes;
+}
+
+function ResearchMarkdownBlock({ markdown }) {
+  const src = String(markdown || '').replace(/\r\n?/g, '\n').trim();
+  if (!src) return null;
+
+  const lines = src.split('\n');
+  const blocks = [];
+  let i = 0;
+  let keyIdx = 0;
+
+  while (i < lines.length) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) {
+      i += 1;
+      continue;
+    }
+    if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      blocks.push(h('hr', { key: `rhr-${keyIdx++}`, className: 'research-hr' }));
+      i += 1;
+      continue;
+    }
+    const hMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed);
+    if (hMatch) {
+      const level = hMatch[1].length;
+      const content = renderResearchInline(hMatch[2].trim());
+      blocks.push(
+        level <= 3
+          ? h('h3', { key: `rh3-${keyIdx++}`, className: 'research-h3' }, content)
+          : h('h4', { key: `rh4-${keyIdx++}`, className: 'research-h4' }, content)
+      );
+      i += 1;
+      continue;
+    }
+    if (trimmed.startsWith('>')) {
+      const qLines = [];
+      while (i < lines.length && lines[i].trim().startsWith('>')) {
+        let content = lines[i].trim().replace(/^>+\s?/, '').trim();
+        const callout = /^\[!([A-Za-z0-9_-]+)\][-+]?\s*(.*)$/.exec(content);
+        if (callout) content = callout[2].trim();
+        if (content) qLines.push(content);
+        i += 1;
+      }
+      if (qLines.length) {
+        blocks.push(
+          h(
+            'blockquote',
+            { key: `rq-${keyIdx++}`, className: 'research-quote' },
+            qLines.map((line, qIdx) => h('p', { key: qIdx }, renderResearchInline(line)))
+          )
+        );
+      }
+      continue;
+    }
+    if (/^[-*+]\s+/.test(trimmed)) {
+      const items = [];
+      while (i < lines.length && /^[-*+]\s+/.test(lines[i].trim())) {
+        items.push(lines[i].trim().replace(/^[-*+]\s+/, '').trim());
+        i += 1;
+      }
+      blocks.push(
+        h(
+          'ul',
+          { key: `rul-${keyIdx++}`, className: 'research-list' },
+          items.map((item, idx) => h('li', { key: idx }, renderResearchInline(item)))
+        )
+      );
+      continue;
+    }
+    if (/^\d+[.、)]\s+/.test(trimmed)) {
+      const items = [];
+      while (i < lines.length && /^\d+[.、)]\s+/.test(lines[i].trim())) {
+        items.push(lines[i].trim().replace(/^\d+[.、)]\s+/, '').trim());
+        i += 1;
+      }
+      blocks.push(
+        h(
+          'ol',
+          { key: `rol-${keyIdx++}`, className: 'research-list' },
+          items.map((item, idx) => h('li', { key: idx }, renderResearchInline(item)))
+        )
+      );
+      continue;
+    }
+    const pLines = [];
+    while (i < lines.length) {
+      const t = lines[i].trim();
+      if (
+        !t ||
+        /^(#{1,4})\s+/.test(t) ||
+        t.startsWith('>') ||
+        /^[-*+]\s+/.test(t) ||
+        /^\d+[.、)]\s+/.test(t) ||
+        /^(?:-{3,}|\*{3,}|_{3,})$/.test(t)
+      ) {
+        break;
+      }
+      pLines.push(t);
+      i += 1;
+    }
+    if (pLines.length) {
+      blocks.push(
+        h('p', { key: `rp-${keyIdx++}`, className: 'essay-p' }, renderResearchInline(pLines.join(' ')))
+      );
+    }
+  }
+
+  if (!blocks.length) return null;
+  return h(
+    'section',
+    { className: 'research-section', 'aria-label': '延展研究' },
+    h('div', { className: 'research-head' }, h('h2', { className: 'research-title' }, '延展研究')),
+    h('div', { className: 'research-body' }, blocks)
+  );
+}
+
 function ReadingGalleryApp({ cssText, icons = {} }) {
   const rootRef = useRef(null);
   const scrollRef = useRef(null);
@@ -2341,6 +2686,33 @@ function ReadingGalleryApp({ cssText, icons = {} }) {
   const [savingFolder, setSavingFolder] = useState(false);
   const [folderError, setFolderError] = useState('');
   const [restoringKey, setRestoringKey] = useState('');
+
+  const [bookAction, setBookAction] = useState(null);
+  const actionDialog = useRef(null);
+  const [changingBook, setChangingBook] = useState(false);
+  const changingBookRef = useRef(false);
+  const localLibrary = data?.source_mode === 'library' && data.demo_mode === false;
+  useEffect(() => {
+    const dlg = actionDialog.current;
+    if (!dlg) return;
+    if (bookAction) {
+      if (!dlg.open) dlg.showModal();
+    } else if (dlg.open) {
+      dlg.close();
+    }
+  }, [bookAction]);
+
+  useEffect(() => {
+    const dlg = actionDialog.current;
+    if (!dlg) return undefined;
+    const handleNativeClose = () => {
+      if (!changingBookRef.current && !changingBook) {
+        setBookAction(null);
+      }
+    };
+    dlg.addEventListener('close', handleNativeClose);
+    return () => dlg.removeEventListener('close', handleNativeClose);
+  }, [changingBook]);
 
   const [toast, setToast] = useState(null);
   const toastTimerRef = useRef(null);
@@ -2410,9 +2782,12 @@ function ReadingGalleryApp({ cssText, icons = {} }) {
 
   const handleOpenBook = (bookId) => {
     const target = bookMap.get(bookId);
+    const hasEssayBody = Boolean(
+      target && (target.sections.length > 0 || String(target.research_markdown || '').trim())
+    );
     setTab('shelf');
     setActiveBookId(bookId);
-    setBookSubTab(target && target.sections.length === 0 && target.highlights.length > 0 ? 'highlights' : 'essay');
+    setBookSubTab(target && !hasEssayBody && target.highlights.length > 0 ? 'highlights' : 'essay');
     scrollTop();
   };
 
@@ -2443,8 +2818,15 @@ function ReadingGalleryApp({ cssText, icons = {} }) {
       setFilterTheme('all');
       setTab('shelf');
       setActiveBookId(null);
-      setFolderModalOpen(false);
-      scrollTop();
+      const hasNotice =
+        (Array.isArray(payload.legacy_dirs) && payload.legacy_dirs.length > 0) ||
+        (Array.isArray(payload.directory_warnings) && payload.directory_warnings.length > 0);
+      if (hasNotice) {
+        showToast({ message: '目录已更新，请查看下方目录差异提示。' }, 4000);
+      } else {
+        setFolderModalOpen(false);
+        scrollTop();
+      }
     } catch (err) {
       setFolderError(err instanceof Error ? err.message : '目录保存失败');
     } finally {
@@ -2452,8 +2834,30 @@ function ReadingGalleryApp({ cssText, icons = {} }) {
     }
   };
 
-  const handleRemoveBook = async (book) => {
+  const confirmBookAction = async () => {
+    if (!bookAction || changingBookRef.current || changingBook) return;
+    const { book, permanent } = bookAction;
+    if ((permanent && !localLibrary) || !data?.books.includes(book)) {
+      setBookAction(null);
+      showToast({ message: '书库已更改，请重新选择书目。' });
+      return;
+    }
+    changingBookRef.current = true;
+    setChangingBook(true);
     try {
+      if (permanent) {
+        const result = await requestJson(`${API_BASE}/delete-book`, {
+          method: 'POST',
+          body: JSON.stringify({ book_id: book.id, confirm: true }),
+        });
+        if (!result?.ok || result.deleted_book_id !== book.id) throw new Error('未能确认删除结果，请刷新书架。');
+        setActiveBookId(null);
+        setData(null);
+        setBookAction(null);
+        showToast({ message: `已彻底删除《${book.title}》` });
+        await loadData(false);
+        return;
+      }
       const payload = await requestJson(`${API_BASE}/remove-book`, {
         method: 'POST',
         body: JSON.stringify({
@@ -2463,41 +2867,20 @@ function ReadingGalleryApp({ cssText, icons = {} }) {
         }),
       });
       applyPayload(payload);
-      const canRestoreImmediately = payload.source_mode === 'vault' || Boolean(payload.demo_mode);
-      showToast(
-        {
-          message: canRestoreImmediately
-            ? `已隐藏《${book.title}》（可在右上角书库设置中恢复）`
-            : `已移出《${book.title}》（可在右上角书库设置中解除忽略）`,
-          undoLabel: canRestoreImmediately ? '撤销' : '解除忽略',
-          onUndo: () => {
-            void (async () => {
-              try {
-                const restored = await requestJson(`${API_BASE}/restore-book`, {
-                  method: 'POST',
-                  body: JSON.stringify({
-                    book_id: book.id,
-                    title: book.title,
-                    external_id: book.external_book_id || '',
-                  }),
-                });
-                applyPayload(restored);
-                const restoredInstant = restored.source_mode === 'vault' || Boolean(restored.demo_mode);
-                showToast({
-                  message: restoredInstant
-                    ? `已恢复显示《${book.title}》`
-                    : `已解除《${book.title}》忽略，下次同步时可重新导入`,
-                });
-              } catch (err) {
-                showToast({ message: err instanceof Error ? err.message : '恢复失败' });
-              }
-            })();
-          },
-        },
-        5200
-      );
+      setBookAction(null);
+      showToast({
+        message: `已隐藏《${book.title}》，可在右上角书库设置中恢复。`,
+        undoLabel: '撤销',
+        onUndo: () => void handleRestoreIgnoredEntry({
+          book_id: book.id, title: book.title, external_id: book.external_book_id || '',
+        }),
+      }, 5200);
     } catch (err) {
-      showToast({ message: err instanceof Error ? err.message : '移出书目失败' });
+      setBookAction(null);
+      showToast({ message: err instanceof Error ? err.message : '书目操作失败，请刷新书架后重试。' });
+    } finally {
+      changingBookRef.current = false;
+      setChangingBook(false);
     }
   };
 
@@ -2514,12 +2897,7 @@ function ReadingGalleryApp({ cssText, icons = {} }) {
         }),
       });
       applyPayload(payload);
-      const canRestoreImmediately = payload.source_mode === 'vault' || Boolean(payload.demo_mode);
-      showToast({
-        message: canRestoreImmediately
-          ? `已恢复显示《${entry.title}》`
-          : `已解除《${entry.title}》忽略，下次同步时可重新导入`,
-      });
+      showToast({ message: payload.message || '已解除该书的隐藏设置。' });
     } catch (err) {
       showToast({ message: err instanceof Error ? err.message : '恢复失败' });
     } finally {
@@ -2535,12 +2913,7 @@ function ReadingGalleryApp({ cssText, icons = {} }) {
         body: JSON.stringify({ all: true }),
       });
       applyPayload(payload);
-      const canRestoreImmediately = payload.source_mode === 'vault' || Boolean(payload.demo_mode);
-      showToast({
-        message: canRestoreImmediately
-          ? '已恢复全部隐藏书目'
-          : '已清空忽略名单，下次同步时可重新导入',
-      });
+      showToast({ message: payload.message || '已解除全部书目的隐藏设置。' });
     } catch (err) {
       showToast({ message: err instanceof Error ? err.message : '恢复失败' });
     } finally {
@@ -2581,9 +2954,7 @@ function ReadingGalleryApp({ cssText, icons = {} }) {
                   className: 'btn-secondary',
                   onClick: () => void handleRestoreAllIgnored(),
                 },
-                data?.source_mode === 'vault' || Boolean(data?.demo_mode)
-                  ? `恢复已隐藏（${ignoredCount}）`
-                  : `清空忽略名单（${ignoredCount}）`
+                `恢复已隐藏书目（${ignoredCount}）`
               )
             : null
         )
@@ -2788,7 +3159,7 @@ function ReadingGalleryApp({ cssText, icons = {} }) {
             useStack,
             showThemePill: effectiveTheme === 'all',
             onOpenBook: handleOpenBook,
-            onRemoveBook: (bk) => void handleRemoveBook(bk),
+            onRemoveBook: (bk) => !changingBook && setBookAction({ book: bk, permanent: false }),
           })
     );
   };
@@ -2819,6 +3190,10 @@ function ReadingGalleryApp({ cssText, icons = {} }) {
         h(
           'div',
           { className: 'reader-source-links' },
+          localLibrary ? h('button', {
+            type: 'button', className: 'delete-book-link', disabled: changingBook,
+            onClick: () => setBookAction({ book, permanent: true }),
+          }, '彻底删除') : null,
           book.weread_url
             ? h(
                 'a',
@@ -2941,7 +3316,7 @@ function ReadingGalleryApp({ cssText, icons = {} }) {
                       book.summary_paras.map((para, idx) => h('p', { key: idx, className: 'essay-p' }, para))
                     )
                   : null,
-                book.sections.length === 0
+                book.sections.length === 0 && !String(book.research_markdown || '').trim()
                   ? h(
                       'div',
                       { className: 'hl-empty' },
@@ -2969,7 +3344,8 @@ function ReadingGalleryApp({ cssText, icons = {} }) {
                       : null,
                     sec.paragraphs.map((para, pIdx) => h('p', { key: pIdx, className: 'essay-p' }, para))
                   )
-                )
+                ),
+                h(ResearchMarkdownBlock, { markdown: book.research_markdown })
               )
             : book.highlights.length > 0
               ? h(
@@ -3219,25 +3595,29 @@ function ReadingGalleryApp({ cssText, icons = {} }) {
           h(
             'div',
             { className: 'topbar-meta tabular' },
+            data?.demo_mode
+              ? h(
+                  'span',
+                  {
+                    className: 'topbar-mode-tag',
+                    title: '当前展示示例书房数据',
+                  },
+                  '示例书房'
+                )
+              : null,
             h(
               'button',
               {
                 type: 'button',
                 className: 'source-trigger',
-                title: '书库设置与已移出书目管理',
-                'aria-label': '书库设置与已移出书目管理',
+                title: '书库设置',
+                'aria-label': '书库设置',
                 onClick: () => {
                   setFolderError('');
                   setFolderModalOpen(true);
                 },
               },
-              h('span', { className: 'sync-dot', 'aria-hidden': 'true' }),
-              h(
-                'span',
-                { className: 'source-trigger-label' },
-                `${data?.source_label || '加载中'} · ${data?.books?.length ?? 0} 册`
-              ),
-              h(ChevronDownSvg)
+              h(SettingsSvg)
             ),
             h(
               'button',
@@ -3289,9 +3669,55 @@ function ReadingGalleryApp({ cssText, icons = {} }) {
                 : renderExtended()
       )
     ),
+    h('dialog', {
+      ref: actionDialog,
+      className: 'book-action-dialog',
+      'aria-labelledby': 'book-action-title',
+      'aria-describedby': 'book-action-description',
+      onCancel: (e) => {
+        if (changingBookRef.current || changingBook) {
+          e.preventDefault();
+          return;
+        }
+        setBookAction(null);
+      },
+      onClose: () => {
+        if (!changingBookRef.current && !changingBook) {
+          setBookAction(null);
+        }
+      },
+      onClick: (e) => {
+        if (e.target === e.currentTarget && !changingBookRef.current && !changingBook) {
+          setBookAction(null);
+        }
+      },
+    }, bookAction && h('div', { className: 'book-action-card' },
+      h('h2', { className: 'modal-title', id: 'book-action-title' },
+        `${bookAction.permanent ? '彻底删除' : '移出书架'}《${bookAction.book.title}》？`),
+      h('p', { className: 'modal-desc', id: 'book-action-description' }, bookAction.permanent
+        ? '将永久删除该书及其划线、语境、对话、整理笔记、思考主线、灵感和跨书关联，无法恢复。专题卡、圆桌记录、年度回顾和笔记文件会保留。'
+        : '移出只会隐藏书目，原有划线、对话和笔记均完整保留。可随时在右上角书库设置中恢复显示。'),
+      h('div', { className: 'book-action-buttons' },
+        h('button', {
+          type: 'button',
+          className: 'btn-secondary',
+          disabled: changingBook,
+          onClick: () => setBookAction(null),
+        }, '取消'),
+        h('button', {
+          type: 'button',
+          className: bookAction.permanent ? 'btn-primary is-danger' : 'btn-primary',
+          disabled: changingBook,
+          onClick: () => void confirmBookAction(),
+        }, changingBook ? '处理中...' : (bookAction.permanent ? '确认彻底删除' : '移出书架'))
+      )
+    )),
     h(FolderModal, {
       open: folderModalOpen,
       currentVaultDir: data?.vault_dir ?? '',
+      currentNotesDir: data?.notes_dir ?? '',
+      legacyDirs: data?.legacy_dirs ?? [],
+      directoryWarnings: data?.directory_warnings ?? [],
       sourceMode: data?.source_mode ?? 'library',
       demoMode: Boolean(data?.demo_mode),
       saving: savingFolder,

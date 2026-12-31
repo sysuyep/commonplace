@@ -11,7 +11,7 @@ from typing import Any
 
 from ..models import NormalizedBookPayload, NormalizedChapter, NormalizedEvidence
 from .apple_books import parse_apple_books_export
-from .base import parse_flexible_date, stable_hash
+from .base import StableUidTracker, parse_flexible_date, stable_hash
 from .dedao import parse_dedao_json, parse_dedao_text
 from .kindle import (
     CLIPPING_SEP,
@@ -37,16 +37,27 @@ def parse_readwise_csv(raw_csv: str) -> list[NormalizedBookPayload]:
     payloads: list[NormalizedBookPayload] = []
     for (title, author), rows in grouped.items():
         evidence: list[NormalizedEvidence] = []
-        for idx, row in enumerate(rows, start=1):
+        uid_tracker = StableUidTracker("rw", book_key=title)
+        for row in rows:
             quote = (row.get("Highlight") or "").strip()
             thought = (row.get("Note") or "").strip()
             location = (row.get("Location") or "").strip()
+            chapter = (row.get("Chapter") or "Readwise 摘录").strip()
             created = parse_flexible_date(row.get("Highlighted at") or row.get("Date"))
+            raw_id = (row.get("Highlight ID") or row.get("ID") or row.get("id") or "").strip()
+            kind = "thought" if thought else "highlight"
             evidence.append(
                 NormalizedEvidence(
-                    source_uid=f"rw:{stable_hash(title, location, quote[:64], idx)}",
-                    kind="thought" if thought else "highlight",
-                    chapter_title=(row.get("Chapter") or "Readwise 摘录").strip(),
+                    source_uid=uid_tracker.next_uid(
+                        raw_id=raw_id,
+                        kind=kind,
+                        chapter_title=chapter,
+                        location=location,
+                        quote_text=quote,
+                        thought_text=thought,
+                    ),
+                    kind=kind,
+                    chapter_title=chapter,
                     quote_text=quote,
                     thought_text=thought,
                     location=location,
@@ -79,12 +90,20 @@ def parse_universal_text(
 
     lines = text.splitlines()
     title = title_hint.strip()
+    if not title:
+        for raw_line in lines:
+            st = raw_line.strip()
+            if st.startswith("# "):
+                title = st.lstrip("# ").strip()
+                break
     author = author_hint.strip()
     current_chapter = "摘录正文"
     chapters_seen: list[str] = []
     evidence: list[NormalizedEvidence] = []
+    uid_tracker = StableUidTracker("uni", book_key=title or "未命名阅读摘录")
 
     buf: list[str] = []
+    title_line_consumed = False
 
     def flush_paragraph() -> None:
         nonlocal buf
@@ -92,7 +111,26 @@ def parse_universal_text(
         buf = []
         if not joined:
             return
-        # 识别“原文 + 想法”混合块
+        # 独立批注段落直接作为独立想法保存，不强行挂到前一条划线
+        standalone_thought = re.match(r"^(?:想法|批注|笔记|Note)[:：]\s*(.+)$", joined, re.S | re.I)
+        if standalone_thought:
+            thought_only = standalone_thought.group(1).strip()
+            if thought_only:
+                evidence.append(
+                    NormalizedEvidence(
+                        source_uid=uid_tracker.next_uid(
+                            kind="thought",
+                            chapter_title=current_chapter,
+                            thought_text=thought_only,
+                        ),
+                        kind="thought",
+                        chapter_title=current_chapter,
+                        quote_text="",
+                        thought_text=thought_only,
+                    )
+                )
+            return
+        # 识别“原文 + 想法”同段混合块
         thought = ""
         quote = joined
         thought_split = re.split(r"\n(?:想法|批注|笔记|Note)[:：]\s*", joined, maxsplit=1)
@@ -102,10 +140,16 @@ def parse_universal_text(
         quote = re.sub(r"^(?:>+\s*|[-*•]\s*)", "", quote, flags=re.M).strip()
         if not (quote or thought):
             return
+        kind = "thought" if thought else "highlight"
         evidence.append(
             NormalizedEvidence(
-                source_uid=f"uni:{stable_hash(title, current_chapter, quote[:64], thought[:48])}",
-                kind="thought" if thought else "highlight",
+                source_uid=uid_tracker.next_uid(
+                    kind=kind,
+                    chapter_title=current_chapter,
+                    quote_text=quote,
+                    thought_text=thought,
+                ),
+                kind=kind,
                 chapter_title=current_chapter,
                 quote_text=quote,
                 thought_text=thought,
@@ -117,9 +161,11 @@ def parse_universal_text(
         if not stripped:
             flush_paragraph()
             continue
-        if stripped.startswith("# ") and not title:
-            title = stripped.lstrip("# ").strip()
-            continue
+        if stripped.startswith("# ") and not title_line_consumed:
+            header_title = stripped.lstrip("# ").strip()
+            if not title_hint.strip() or header_title == title:
+                title_line_consumed = True
+                continue
         if stripped.startswith(("## ", "### ")):
             flush_paragraph()
             current_chapter = stripped.lstrip("# ").strip()

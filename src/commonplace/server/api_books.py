@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 
+from ..config import is_book_ignored
 from ..context import (
     align_book_evidence_with_ebook,
     attach_context_snippet,
@@ -22,7 +23,9 @@ from ..ingestors import (
     find_macos_apple_books_dbs,
     read_apple_books_sqlite,
     sync_book_payload,
+    sync_book_payloads,
 )
+from ..models import NormalizedBookPayload, SyncDiffSummary
 from ..sources import resolve_all_book_sources
 from ..synthesis import compose_book_synthesis, scan_cross_book_resonance
 from .deps import AppRuntime, get_runtime
@@ -43,6 +46,8 @@ class WeReadApiSyncRequest(BaseModel):
     book_id: str = ""
     keyword: str = ""
     include_crowd_highlights: bool = True
+    next_cursor: int | None = Field(default=None, ge=0, strict=True)
+    max_pages: int = Field(default=40, ge=1, le=200)
 
 
 class PatchContextRequest(BaseModel):
@@ -55,6 +60,8 @@ class IngestLocalEbookRequest(BaseModel):
     ebook_path: str = Field(..., min_length=1)
     before: int = 2
     after: int = 3
+    max_attach: int | None = None
+    confirmed: bool = False
 
 
 class SparkCreateRequest(BaseModel):
@@ -74,7 +81,7 @@ class ComposeBookRequest(BaseModel):
 
 @router.get("/books")
 def list_books(rt: AppRuntime = Depends(get_runtime)) -> dict[str, Any]:
-    books = rt.repo.list_books()
+    books = rt.repo.list_visible_books()
     bk_db, ae_db = find_macos_apple_books_dbs()
     return {
         "books": books,
@@ -103,11 +110,23 @@ def get_book_detail(book_id: str, rt: AppRuntime = Depends(get_runtime)) -> dict
 
 
 @router.delete("/books/{book_id}")
-def delete_book(book_id: str, rt: AppRuntime = Depends(get_runtime)) -> dict[str, Any]:
-    deleted = rt.repo.delete_book(book_id)
-    if not deleted:
+def delete_book(book_id: str, confirm: str = "", rt: AppRuntime = Depends(get_runtime)) -> dict[str, Any]:
+    if confirm != "true":
+        raise HTTPException(status_code=400, detail="彻底删除将清除书籍和关联记录，无法撤销。请再次确认。")
+    counts = rt.repo.permanently_delete_book(book_id, confirm=True)
+    if not counts:
         raise HTTPException(status_code=404, detail="书籍不存在。")
-    return {"ok": True, "deleted_book_id": book_id}
+    return {
+        "ok": True, "deleted_book_id": book_id, "deleted_counts": counts,
+        "message": "已彻底删除该书、划线、语境、对话、思考主线、灵感与跨书关联。专题卡、圆桌记录、年度回顾和笔记文件均保留。",
+    }
+
+
+def _import_payloads(rt: AppRuntime, payloads: list[NormalizedBookPayload], *, scan: bool = True) -> dict[str, Any]:
+    result = sync_book_payloads(rt.repo, payloads)
+    if scan and result["imported_count"] and len(rt.repo.list_visible_books()) >= 2:
+        scan_cross_book_resonance(rt.repo, llm_config=None)
+    return result
 
 
 @router.post("/books/import")
@@ -123,14 +142,7 @@ def import_text_notes(req: TextImportRequest, rt: AppRuntime = Depends(get_runti
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    summaries = [asdict(sync_book_payload(rt.repo, payload)) for payload in payloads]
-    if req.auto_scan_graph and len(rt.repo.list_books()) >= 2:
-        scan_cross_book_resonance(rt.repo, llm_config=None)
-    return {
-        "ok": True,
-        "imported_count": len(summaries),
-        "results": summaries,
-    }
+    return _import_payloads(rt, payloads, scan=req.auto_scan_graph)
 
 
 @router.post("/books/import-file")
@@ -156,15 +168,7 @@ async def import_file_notes(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    summaries = [asdict(sync_book_payload(rt.repo, payload)) for payload in payloads]
-    if len(rt.repo.list_books()) >= 2:
-        scan_cross_book_resonance(rt.repo, llm_config=None)
-    return {
-        "ok": True,
-        "filename": file.filename,
-        "imported_count": len(summaries),
-        "results": summaries,
-    }
+    return {**_import_payloads(rt, payloads), "filename": file.filename}
 
 
 @router.post("/books/import-apple-books")
@@ -175,27 +179,23 @@ def import_apple_books(rt: AppRuntime = Depends(get_runtime)) -> dict[str, Any]:
             status_code=404,
             detail="未在本机检测到包含有效划线的 Apple Books 本地数据库（仅支持 macOS 自动直读，其余系统可导入共享文本）。",
         )
-    ignored = rt.config().get("ignored_books")
-    summaries = [asdict(sync_book_payload(rt.repo, payload, ignored_books=ignored)) for payload in payloads]
-    if len(rt.repo.list_books()) >= 2:
-        scan_cross_book_resonance(rt.repo, llm_config=None)
-    return {
-        "ok": True,
-        "imported_count": len(summaries),
-        "results": summaries,
-    }
+    return _import_payloads(rt, payloads)
 
 
 @router.post("/books/import-weread-api")
 def import_weread_api(req: WeReadApiSyncRequest, rt: AppRuntime = Depends(get_runtime)) -> dict[str, Any]:
     full_cfg = rt.config()
+    target_id = req.book_id.strip()
+    if target_id and is_book_ignored(full_cfg.get("ignored_books"), external_id=target_id):
+        diff = SyncDiffSummary.ignored("")
+        return {"ok": True, "skipped_ignored": True, "applied": False, "result": asdict(diff), "book_id": target_id,
+                "is_complete": False, "truncated_reason": "", "next_cursor": None}
     cfg = full_cfg.get("weread") or {}
     api_key = str(cfg.get("api_key") or "").strip()
     if not api_key:
         raise HTTPException(status_code=400, detail="尚未配置微信读书 WEREAD_API_KEY，请在设置页填写或改用零配置纯文本粘贴导入。")
     try:
         client = WeReadClient(api_key, skill_version=str(cfg.get("skill_version") or "1.0.4"))
-        target_id = req.book_id.strip()
         if not target_id and req.keyword.strip():
             hits = client.search_books(req.keyword.strip(), count=5)
             if not hits:
@@ -204,18 +204,33 @@ def import_weread_api(req: WeReadApiSyncRequest, rt: AppRuntime = Depends(get_ru
             target_id = str(first.get("bookId") or first.get("bookInfo", {}).get("bookId") or "")
         if not target_id:
             raise HTTPException(status_code=400, detail="请提供微信读书 book_id 或书名关键词。")
-        payload = client.fetch_book_payload(target_id, include_crowd_highlights=req.include_crowd_highlights)
+        resume = None
+        if req.next_cursor is not None:
+            resume = rt.repo.review_checkpoint(target_id)
+            if not resume or resume.get("next_cursor") != req.next_cursor:
+                raise HTTPException(status_code=409, detail="续传位置与书库记录不符，请从首页重新同步。")
+        payload = client.fetch_book_payload(
+            target_id, include_crowd_highlights=req.include_crowd_highlights,
+            max_pages=req.max_pages, resume=resume,
+        )
+        complete = payload.metadata.get("is_complete") is True
         diff = sync_book_payload(
             rt.repo,
             payload,
-            mark_missing_deleted=True,
-            ignored_books=full_cfg.get("ignored_books"),
+            mark_missing_deleted=complete,
         )
-        return {"ok": True, "skipped_ignored": diff.skipped_ignored, "result": asdict(diff)}
+        if not diff.skipped_ignored:
+            rt.repo.save_review_checkpoint(target_id, payload.review_checkpoint)
+        return {
+            "ok": True, "skipped_ignored": diff.skipped_ignored, "result": asdict(diff),
+            "book_id": target_id, "is_complete": complete, "applied": complete and not diff.skipped_ignored,
+            "truncated_reason": payload.metadata.get("truncated_reason", ""),
+            "next_cursor": payload.metadata.get("next_cursor") if not diff.skipped_ignored else None,
+        }
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"微信读书接口同步失败：{exc}") from exc
+        raise HTTPException(status_code=502, detail="微信读书同步失败，请检查网络和授权后重试。") from exc
 
 
 @router.get("/books/{book_id}/resolve-sources")
@@ -299,6 +314,8 @@ def ingest_local_for_book(
             cache_root=rt.paths.book_cache_dir,
             before=req.before,
             after=req.after,
+            max_attach=req.max_attach,
+            confirmed=req.confirmed,
         )
         return result
     except Exception as exc:

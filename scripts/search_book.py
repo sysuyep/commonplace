@@ -21,22 +21,33 @@ def main() -> None:
     connection.row_factory = sqlite3.Row
     pattern = f"%{args.query}%"
     rows = connection.execute(
-        "SELECT seq, chapter_seq, chapter, page, source, text FROM paragraphs WHERE text LIKE ? OR chapter LIKE ? ORDER BY seq LIMIT ?",
+        "SELECT seq, chapter_seq, chapter, page, source, text FROM paragraphs "
+        "WHERE text LIKE ? OR chapter LIKE ? ORDER BY COALESCE(chapter_seq, 0), seq LIMIT ?",
         (pattern, pattern, max(1, args.limit)),
     ).fetchall()
     results = []
     for row in rows:
         start = max(1, int(row["seq"]) - max(0, args.context))
         end = int(row["seq"]) + max(0, args.context)
-        context_rows = connection.execute(
-            "SELECT seq, chapter, page, text FROM paragraphs WHERE seq BETWEEN ? AND ? AND chapter = ? ORDER BY seq",
-            (start, end, row["chapter"]),
-        ).fetchall()
+        if row["chapter_seq"] is not None:
+            context_rows = connection.execute(
+                "SELECT seq, chapter_seq, chapter, page, text FROM paragraphs "
+                "WHERE seq BETWEEN ? AND ? AND chapter_seq = ? ORDER BY seq",
+                (start, end, row["chapter_seq"]),
+            ).fetchall()
+        else:
+            context_rows = connection.execute(
+                "SELECT seq, chapter_seq, chapter, page, text FROM paragraphs "
+                "WHERE seq BETWEEN ? AND ? AND chapter = ? ORDER BY seq",
+                (start, end, row["chapter"]),
+            ).fetchall()
         results.append(
             {
                 "match_seq": row["seq"],
+                "chapter_seq": row["chapter_seq"],
                 "chapter": row["chapter"],
                 "page": row["page"],
+                "source": row["source"],
                 "context": [dict(item) for item in context_rows],
             }
         )

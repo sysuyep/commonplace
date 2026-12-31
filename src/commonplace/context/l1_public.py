@@ -113,6 +113,12 @@ def build_l1_context_pack(
         raise ValueError(f"未找到书籍：{book_id}")
 
     author_str = str(book.get("author") or "").strip()
+    ctx_level = str(book.get("context_level") or "L1")
+    coverage = book.get("context_coverage") or {}
+    coverage_text = str(coverage.get("summary_text") or "").strip()
+    if not coverage_text:
+        coverage_text = "仅依据书目目录、个人划线与公开信息（缺少原文前后文，依据有限）。"
+
     lines: list[str] = [
         f"# 《{book['title']}》公开语境与阅读脉络",
         "",
@@ -120,7 +126,7 @@ def build_l1_context_pack(
     if author_str:
         lines.append(f"- **作者**：{author_str}")
     lines.extend([
-        f"- **当前语境边界**：{book.get('context_level') or 'L1'}（基于书目目录、个人划线与公开语境，未包含完整原文）",
+        f"- **当前语境边界**：{ctx_level}（{coverage_text}）",
         "",
     ])
 
@@ -169,9 +175,11 @@ def build_l1_context_pack(
             )
             lines.extend(["## Open Library 公开书目主题", "", content_text, ""])
 
+    refreshed = repo.get_book(book_id) or book
     return {
         "book_id": book_id,
-        "context_level": book.get("context_level") or "L1",
+        "context_level": refreshed.get("context_level") or ctx_level,
+        "context_coverage": refreshed.get("context_coverage") or coverage,
         "markdown": "\n".join(lines).strip() + "\n",
         "openlibrary": ol_info,
         "crowd_highlight_count": len(crowd),

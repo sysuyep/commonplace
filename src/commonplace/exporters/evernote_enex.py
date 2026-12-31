@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from ..models import ExportPreview, ExportResult
-from .base import CONTEXT_LEVEL_LABELS, safe_filename
+from .base import CONTEXT_LEVEL_LABELS, extract_research_markdown, safe_filename
 
 
 def _enex_timestamp() -> str:
@@ -53,6 +53,12 @@ def _build_enml_body(book: dict[str, Any]) -> str:
             if thread.get("prose_markdown"):
                 for para in [p.strip() for p in str(thread["prose_markdown"]).split("\n\n") if p.strip()]:
                     parts.append(f"<p>{escape(para)}</p>")
+
+    research_md = extract_research_markdown(book)
+    if research_md:
+        parts.append("<h2>延展研究</h2>")
+        for para in [p.strip() for p in research_md.split("\n\n") if p.strip()]:
+            parts.append(f"<p>{escape(para)}</p>")
 
     if book.get("conclusion_markdown"):
         parts.append("<h2>当前综合</h2>")

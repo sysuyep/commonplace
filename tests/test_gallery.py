@@ -178,7 +178,7 @@ lead: 将个人投资理性与企业基层透明自治放在同一框架下审�
 
 def test_build_gallery_from_demo_repo(tmp_path: Path) -> None:
     repo = LibraryRepository(Database(tmp_path / "demo.db"))
-    seed_demo_library(repo, force_reset=True)
+    seed_demo_library(repo)
     payload = build_gallery_from_repo(repo, source_label="示例书房")
 
     assert payload["source_mode"] == "library"
@@ -537,11 +537,11 @@ def test_dialogue_prompts_and_signal_based_stage_progression(tmp_path: Path) -> 
 
 
 def test_remove_and_restore_book_library_and_vault_modes(tmp_path: Path) -> None:
-    """验证移出书架/恢复在 library 模式（删库+写忽略+阻止重同步复活）与 vault 模式（仅隐藏、绝不删原文件）下的行为。"""
+    """验证本地书库与笔记目录均可隐藏和恢复书目。"""
     from commonplace.ingestors import sync_book_payload
     from commonplace.models import NormalizedBookPayload, NormalizedEvidence
 
-    # 1. Library 模式：删除 SQLite（含级联表）并写入 ignored_books，阻止重新同步复活
+    # 1. Library 模式：隐藏书目并阻止重新导入
     lib_home = tmp_path / "lib_home"
     app = create_app(home_override=lib_home, demo=False)
     rt = app.state.runtime
@@ -600,30 +600,22 @@ def test_remove_and_restore_book_library_and_vault_modes(tmp_path: Path) -> None
     assert rem.status_code == 200
     rem_body = rem.json()
     assert rem_body["ok"] is True
-    assert rem_body["removed"]["deleted_from_db"] is True
+    assert rem_body["removed"]["deleted_from_db"] is False
     assert len(rem_body["books"]) == 1
     assert rem_body["books"][0]["id"] == d_keep.book_id
     assert "ext_drop_02" in rem_body["ignored_books"]["external_ids"]
     assert "临时试读本" in rem_body["ignored_books"]["titles"]
 
-    # 确认数据库与级联表均已彻底清理
-    assert rt.repo.get_book(d_drop.book_id) is None
-    with rt.db.transaction() as conn:
-        for table in ("chapters", "evidence_items", "synthesis_threads", "idea_sparks", "evidence_fts", "threads_fts"):
-            cnt = conn.execute(f"SELECT COUNT(*) FROM {table} WHERE book_id = ?", (d_drop.book_id,)).fetchone()[0]
-            assert cnt == 0, f"{table} should be cascaded empty"
-        lnk_cnt = conn.execute(
-            "SELECT COUNT(*) FROM cross_links WHERE source_book_id = ? OR target_book_id = ?",
-            (d_drop.book_id, d_drop.book_id),
-        ).fetchone()[0]
-        assert lnk_cnt == 0
+    assert rt.repo.get_book(d_drop.book_id) is not None
+    assert len(rt.repo.list_visible_books()) == 1
+    assert len(rt.repo.list_cross_links()) == 1
 
     # 再次同步该书时必须被 ignored_books 拦截，不会复活
     resync_blocked = sync_book_payload(rt.repo, payload_drop, ignored_books=rt.config().get("ignored_books"))
     assert resync_blocked.skipped_ignored is True
-    assert len(rt.repo.list_books()) == 1
+    assert len(rt.repo.list_books()) == 2
 
-    # 恢复忽略记录后，再次同步即可重新入库
+    # 恢复后立即可见
     restored = client.post("/api/v1/gallery/books/restore", json={"external_id": "ext_drop_02"})
     assert restored.status_code == 200
     assert restored.json()["ignored_books"]["external_ids"] == []
@@ -1302,7 +1294,7 @@ type: 思辨书单
 
     # 同时验证示例书库的多书 core_claims、去 [E-n] 句柄与英文副标题
     demo_repo = LibraryRepository(Database(tmp_path / "demo_new.db"))
-    seed_demo_library(demo_repo, force_reset=True)
+    seed_demo_library(demo_repo)
     demo_payload = build_gallery_from_repo(demo_repo, source_label="示例书房")
     for demo_comp in demo_payload["comparisons"]:
         assert demo_comp["category"] in {"投资与决策", "组织与管理"}
@@ -1627,7 +1619,7 @@ def test_migrate_legacy_home_lossless_and_idempotent(tmp_path: Path, monkeypatch
     assert resolve_home_dir() == primary.resolve()
     primary_repo = LibraryRepository(Database(primary / "library.db"))
     for b in primary_repo.list_books():
-        primary_repo.delete_book(b["id"])
+        primary_repo.permanently_delete_book(b["id"], confirm=True)
     clear_ignored_books(get_app_paths(primary, demo=False))
     assert resolve_home_dir() == primary.resolve()
 

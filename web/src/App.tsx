@@ -8,6 +8,7 @@ import {
   GalleryLineageNode,
   GalleryPayload,
   getGallery,
+  permanentlyDeleteBook,
   removeGalleryBook,
   restoreGalleryBook,
   setGalleryFolder,
@@ -70,6 +71,26 @@ function LampLogo({ size = 26 }: { size?: number }) {
         strokeWidth="1.8"
         strokeLinecap="round"
       />
+    </svg>
+  );
+}
+
+function SettingsSvg() {
+  return (
+    <svg
+      className="source-trigger-icon"
+      width="15"
+      height="15"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.85"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="12" r="3" />
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
     </svg>
   );
 }
@@ -698,6 +719,7 @@ function RibbonShelfList({
             onOpenBook(book.id);
           }}
           onKeyDown={(e) => {
+            if (e.target !== e.currentTarget) return;
             if (e.key === "Enter" || e.key === " ") {
               e.preventDefault();
               onOpenBook(book.id);
@@ -736,7 +758,7 @@ function RibbonShelfList({
           <button
             type="button"
             className="ribbon-remove-btn"
-            title="移出书架"
+            title="移出书架，可随时恢复"
             aria-label={`移出《${book.title}》`}
             onClick={(e) => {
               e.stopPropagation();
@@ -753,7 +775,7 @@ function RibbonShelfList({
               aria-hidden="true"
             >
               <path
-                d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6"
+                d="M4 12h16"
                 strokeLinecap="round"
                 strokeLinejoin="round"
               />
@@ -1293,6 +1315,18 @@ function ThematicReadingView({
       .filter(Boolean);
   }, [activeComparison.synthesis]);
 
+  const supplementParagraphs = useMemo(() => {
+    if (Array.isArray(activeComparison.supplements) && activeComparison.supplements.length > 0) {
+      return activeComparison.supplements.map((s) => String(s || "").trim()).filter(Boolean);
+    }
+    const raw = String(activeComparison.user_notes || "").trim();
+    if (!raw) return [];
+    return raw
+      .split(/\n{2,}/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }, [activeComparison.supplements, activeComparison.user_notes]);
+
   const groupedCatalog = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const filtered = comparisons.filter((c) => {
@@ -1592,7 +1626,7 @@ function ThematicReadingView({
     });
   };
 
-  const chapterLabels = ["一", "二", "三", "四"];
+  const chapterLabels = ["一", "二", "三", "四", "五"];
   let secIdx = 0;
   const nextChapter = (name: string) => `${chapterLabels[secIdx++] ?? String(secIdx)}、${name}`;
 
@@ -1774,7 +1808,7 @@ function ThematicReadingView({
                 </section>
               ) : null}
 
-              {synthesisParagraphs.length > 0 || citationsList.length > 0 ? (
+              {synthesisParagraphs.length > 0 || supplementParagraphs.length > 0 || citationsList.length > 0 ? (
                 <section>
                   {synthesisParagraphs.length > 0 ? (
                     <>
@@ -1783,6 +1817,21 @@ function ThematicReadingView({
                       </div>
                       <div className="essay-subblock">
                         {synthesisParagraphs.map((para, idx) => (
+                          <p key={idx} className="essay-p">
+                            {renderCitedText(para)}
+                          </p>
+                        ))}
+                      </div>
+                    </>
+                  ) : null}
+
+                  {supplementParagraphs.length > 0 ? (
+                    <>
+                      <div className="chapter-head">
+                        <h2 className="chapter-title">{nextChapter("我的补充")}</h2>
+                      </div>
+                      <div className="essay-subblock">
+                        {supplementParagraphs.map((para, idx) => (
                           <p key={idx} className="essay-p">
                             {renderCitedText(para)}
                           </p>
@@ -2042,6 +2091,181 @@ function ThematicReadingView({
   );
 }
 
+function safeExternalUrl(raw: string): string {
+  const s = String(raw || "").trim();
+  return /^https?:\/\/[^\s"'<>]+$/i.test(s) ? s : "";
+}
+
+function renderResearchInline(text: string): React.ReactNode[] {
+  const nodes: React.ReactNode[] = [];
+  const tokenRe = /`([^`]+)`|\*\*([^*]+)\*\*|\*([^*]+)\*|\[([^\]]+)\]\(([^)]+)\)/g;
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+  let k = 0;
+  while ((match = tokenRe.exec(text)) !== null) {
+    if (match.index > lastIdx) {
+      nodes.push(text.slice(lastIdx, match.index));
+    }
+    if (match[1] !== undefined) {
+      nodes.push(
+        <code key={`rc-${k++}`} className="research-code">
+          {match[1]}
+        </code>
+      );
+    } else if (match[2] !== undefined) {
+      nodes.push(<strong key={`rb-${k++}`}>{match[2]}</strong>);
+    } else if (match[3] !== undefined) {
+      nodes.push(<em key={`ri-${k++}`}>{match[3]}</em>);
+    } else if (match[4] !== undefined) {
+      const href = safeExternalUrl(match[5]);
+      if (href) {
+        nodes.push(
+          <a
+            key={`ra-${k++}`}
+            className="research-link"
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            {match[4]}
+          </a>
+        );
+      } else {
+        nodes.push(match[4]);
+      }
+    }
+    lastIdx = match.index + match[0].length;
+  }
+  if (lastIdx < text.length) {
+    nodes.push(text.slice(lastIdx));
+  }
+  return nodes;
+}
+
+function ResearchMarkdownBlock({ markdown }: { markdown?: string }) {
+  const src = String(markdown || "").replace(/\r\n?/g, "\n").trim();
+  if (!src) return null;
+
+  const lines = src.split("\n");
+  const blocks: React.ReactNode[] = [];
+  let i = 0;
+  let keyIdx = 0;
+
+  while (i < lines.length) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) {
+      i += 1;
+      continue;
+    }
+    if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      blocks.push(<hr key={`rhr-${keyIdx++}`} className="research-hr" />);
+      i += 1;
+      continue;
+    }
+    const hMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed);
+    if (hMatch) {
+      const level = hMatch[1].length;
+      const content = renderResearchInline(hMatch[2].trim());
+      blocks.push(
+        level <= 3 ? (
+          <h3 key={`rh3-${keyIdx++}`} className="research-h3">
+            {content}
+          </h3>
+        ) : (
+          <h4 key={`rh4-${keyIdx++}`} className="research-h4">
+            {content}
+          </h4>
+        )
+      );
+      i += 1;
+      continue;
+    }
+    if (trimmed.startsWith(">")) {
+      const qLines: string[] = [];
+      while (i < lines.length && lines[i].trim().startsWith(">")) {
+        let content = lines[i].trim().replace(/^>+\s?/, "").trim();
+        const callout = /^\[!([A-Za-z0-9_-]+)\][-+]?\s*(.*)$/.exec(content);
+        if (callout) content = callout[2].trim();
+        if (content) qLines.push(content);
+        i += 1;
+      }
+      if (qLines.length) {
+        blocks.push(
+          <blockquote key={`rq-${keyIdx++}`} className="research-quote">
+            {qLines.map((line, qIdx) => (
+              <p key={qIdx}>{renderResearchInline(line)}</p>
+            ))}
+          </blockquote>
+        );
+      }
+      continue;
+    }
+    if (/^[-*+]\s+/.test(trimmed)) {
+      const items: string[] = [];
+      while (i < lines.length && /^[-*+]\s+/.test(lines[i].trim())) {
+        items.push(lines[i].trim().replace(/^[-*+]\s+/, "").trim());
+        i += 1;
+      }
+      blocks.push(
+        <ul key={`rul-${keyIdx++}`} className="research-list">
+          {items.map((item, idx) => (
+            <li key={idx}>{renderResearchInline(item)}</li>
+          ))}
+        </ul>
+      );
+      continue;
+    }
+    if (/^\d+[.、)]\s+/.test(trimmed)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\d+[.、)]\s+/.test(lines[i].trim())) {
+        items.push(lines[i].trim().replace(/^\d+[.、)]\s+/, "").trim());
+        i += 1;
+      }
+      blocks.push(
+        <ol key={`rol-${keyIdx++}`} className="research-list">
+          {items.map((item, idx) => (
+            <li key={idx}>{renderResearchInline(item)}</li>
+          ))}
+        </ol>
+      );
+      continue;
+    }
+    const pLines: string[] = [];
+    while (i < lines.length) {
+      const t = lines[i].trim();
+      if (
+        !t ||
+        /^(#{1,4})\s+/.test(t) ||
+        t.startsWith(">") ||
+        /^[-*+]\s+/.test(t) ||
+        /^\d+[.、)]\s+/.test(t) ||
+        /^(?:-{3,}|\*{3,}|_{3,})$/.test(t)
+      ) {
+        break;
+      }
+      pLines.push(t);
+      i += 1;
+    }
+    if (pLines.length) {
+      blocks.push(
+        <p key={`rp-${keyIdx++}`} className="essay-p">
+          {renderResearchInline(pLines.join(" "))}
+        </p>
+      );
+    }
+  }
+
+  if (!blocks.length) return null;
+  return (
+    <section className="research-section" aria-label="延展研究">
+      <div className="research-head">
+        <h2 className="research-title">延展研究</h2>
+      </div>
+      <div className="research-body">{blocks}</div>
+    </section>
+  );
+}
+
 /* ==============================================================
    主应用
    ============================================================== */
@@ -2065,6 +2289,21 @@ export function App() {
   const [savingFolder, setSavingFolder] = useState(false);
   const [folderError, setFolderError] = useState("");
   const [restoringKey, setRestoringKey] = useState("");
+
+  const [bookAction, setBookAction] = useState<{ book: GalleryBook; permanent: boolean } | null>(null);
+  const actionDialog = useRef<HTMLDialogElement>(null);
+  const [changingBook, setChangingBook] = useState(false);
+  const changingBookRef = useRef(false);
+  const localLibrary = data?.source_mode === "library" && data.demo_mode === false;
+  useEffect(() => {
+    const dlg = actionDialog.current;
+    if (!dlg) return;
+    if (bookAction) {
+      if (!dlg.open) dlg.showModal();
+    } else if (dlg.open) {
+      dlg.close();
+    }
+  }, [bookAction]);
 
   const [toast, setToast] = useState<ToastState | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -2137,10 +2376,13 @@ export function App() {
 
   const handleOpenBook = (bookId: string) => {
     const target = bookMap.get(bookId);
+    const hasEssayBody = Boolean(
+      target && (target.sections.length > 0 || String(target.research_markdown || "").trim())
+    );
     setTab("shelf");
     setActiveBookId(bookId);
     setBookSubTab(
-      target && target.sections.length === 0 && target.highlights.length > 0
+      target && !hasEssayBody && target.highlights.length > 0
         ? "highlights"
         : "essay"
     );
@@ -2171,7 +2413,14 @@ export function App() {
       setFilterTheme("all");
       setTab("shelf");
       setActiveBookId(null);
-      setFolderModalOpen(false);
+      const hasNotice =
+        (Array.isArray(payload.legacy_dirs) && payload.legacy_dirs.length > 0) ||
+        (Array.isArray(payload.directory_warnings) && payload.directory_warnings.length > 0);
+      if (hasNotice) {
+        showToast({ message: "目录已更新，请查看下方目录差异提示。" }, 4000);
+      } else {
+        setFolderModalOpen(false);
+      }
     } catch (err) {
       setFolderError(err instanceof Error ? err.message : "目录保存失败");
     } finally {
@@ -2179,50 +2428,47 @@ export function App() {
     }
   };
 
-  const handleRemoveBook = async (book: GalleryBook) => {
+  const confirmBookAction = async () => {
+    if (!bookAction || changingBookRef.current || changingBook) return;
+    const { book, permanent } = bookAction;
+    if ((permanent && !localLibrary) || !data?.books.includes(book)) {
+      setBookAction(null);
+      showToast({ message: "书库已更改，请重新选择书目。" });
+      return;
+    }
+    changingBookRef.current = true;
+    setChangingBook(true);
     try {
+      if (permanent) {
+        const result = await permanentlyDeleteBook(book.id, true);
+        if (!result?.ok || result.deleted_book_id !== book.id) throw new Error("未能确认删除结果，请刷新书架。");
+        setActiveBookId(null);
+        setData(null);
+        setBookAction(null);
+        showToast({ message: `已彻底删除《${book.title}》` });
+        await loadData(false);
+        return;
+      }
       const payload = await removeGalleryBook({
         bookId: book.id,
         title: book.title,
         externalId: book.external_book_id || "",
       });
       applyPayload(payload);
-      const canRestoreImmediately = payload.source_mode === "vault" || Boolean(payload.demo_mode);
-      showToast(
-        {
-          message: canRestoreImmediately
-            ? `已隐藏《${book.title}》（可在右上角书库设置中恢复）`
-            : `已移出《${book.title}》（可在右上角书库设置中解除忽略）`,
-          undoLabel: canRestoreImmediately ? "撤销" : "解除忽略",
-          onUndo: () => {
-            void (async () => {
-              try {
-                const restored = await restoreGalleryBook({
-                  bookId: book.id,
-                  title: book.title,
-                  externalId: book.external_book_id || "",
-                });
-                applyPayload(restored);
-                const restoredInstant = restored.source_mode === "vault" || Boolean(restored.demo_mode);
-                showToast({
-                  message: restoredInstant
-                    ? `已恢复显示《${book.title}》`
-                    : `已解除《${book.title}》忽略，下次同步时可重新导入`,
-                });
-              } catch (err) {
-                showToast({
-                  message: err instanceof Error ? err.message : "恢复失败",
-                });
-              }
-            })();
-          },
-        },
-        5200
-      );
-    } catch (err) {
+      setBookAction(null);
       showToast({
-        message: err instanceof Error ? err.message : "移出书目失败",
-      });
+        message: `已隐藏《${book.title}》，可在右上角书库设置中恢复。`,
+        undoLabel: "撤销",
+        onUndo: () => void handleRestoreIgnoredEntry({
+          book_id: book.id, title: book.title, external_id: book.external_book_id || "",
+        }),
+      }, 5200);
+    } catch (err) {
+      setBookAction(null);
+      showToast({ message: err instanceof Error ? err.message : "书目操作失败，请刷新书架后重试。" });
+    } finally {
+      changingBookRef.current = false;
+      setChangingBook(false);
     }
   };
 
@@ -2240,12 +2486,7 @@ export function App() {
         externalId: entry.external_id,
       });
       applyPayload(payload);
-      const canRestoreImmediately = payload.source_mode === "vault" || Boolean(payload.demo_mode);
-      showToast({
-        message: canRestoreImmediately
-          ? `已恢复显示《${entry.title}》`
-          : `已解除《${entry.title}》忽略，下次同步时可重新导入`,
-      });
+      showToast({ message: payload.message || "已解除该书的隐藏设置。" });
     } catch (err) {
       showToast({
         message: err instanceof Error ? err.message : "恢复失败",
@@ -2260,12 +2501,7 @@ export function App() {
     try {
       const payload = await restoreGalleryBook({ all: true });
       applyPayload(payload);
-      const canRestoreImmediately = payload.source_mode === "vault" || Boolean(payload.demo_mode);
-      showToast({
-        message: canRestoreImmediately
-          ? "已恢复全部隐藏书目"
-          : "已清空忽略名单，下次同步时可重新导入",
-      });
+      showToast({ message: payload.message || "已解除全部书目的隐藏设置。" });
     } catch (err) {
       showToast({
         message: err instanceof Error ? err.message : "恢复失败",
@@ -2303,9 +2539,7 @@ export function App() {
                 className="btn-secondary"
                 onClick={() => void handleRestoreAllIgnored()}
               >
-                {data?.source_mode === "vault" || Boolean(data?.demo_mode)
-                  ? `恢复已隐藏（${ignoredCount}）`
-                  : `清空忽略名单（${ignoredCount}）`}
+                {`恢复已隐藏书目（${ignoredCount}）`}
               </button>
             ) : null}
           </div>
@@ -2479,7 +2713,7 @@ export function App() {
             useStack={useStack}
             showThemePill={effectiveTheme === "all"}
             onOpenBook={handleOpenBook}
-            onRemoveBook={(bk) => void handleRemoveBook(bk)}
+            onRemoveBook={(bk) => !changingBook && setBookAction({ book: bk, permanent: false })}
           />
         )}
       </div>
@@ -2505,6 +2739,12 @@ export function App() {
             ← 返回书架
           </button>
           <div className="reader-source-links">
+            {localLibrary && (
+              <button type="button" className="delete-book-link" disabled={changingBook}
+                onClick={() => setBookAction({ book, permanent: true })}>
+                彻底删除
+              </button>
+            )}
             {book.weread_url ? (
               <a
                 className="platform-btn is-weread is-compact"
@@ -2622,7 +2862,7 @@ export function App() {
                   </div>
                 ) : null}
 
-                {book.sections.length === 0 ? (
+                {book.sections.length === 0 && !String(book.research_markdown || "").trim() ? (
                   <div className="hl-empty">
                     本书尚未完成内容梳理；可切换至「原始划线」浏览全部摘录，或在对话中开始探讨。
                   </div>
@@ -2654,6 +2894,8 @@ export function App() {
                     ))}
                   </article>
                 ))}
+
+                <ResearchMarkdownBlock markdown={book.research_markdown} />
               </>
             ) : book.highlights.length > 0 ? (
               <div className="hl-list">
@@ -2902,31 +3144,22 @@ export function App() {
           </nav>
 
           <div className="topbar-meta tabular">
+            {data?.demo_mode ? (
+              <span className="topbar-mode-tag" title="当前展示示例书房数据">
+                示例书房
+              </span>
+            ) : null}
             <button
               type="button"
               className="source-trigger"
-              title="书库设置与已移出书目管理"
-              aria-label="书库设置与已移出书目管理"
+              title="书库设置"
+              aria-label="书库设置"
               onClick={() => {
                 setFolderError("");
                 setFolderModalOpen(true);
               }}
             >
-              <span className="sync-dot" aria-hidden="true" />
-              <span className="source-trigger-label">
-                {data?.source_label || "加载中"} · {data?.books.length ?? 0} 册
-              </span>
-              <svg
-                width="12"
-                height="12"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                aria-hidden="true"
-              >
-                <path d="M6 9l6 6 6-6" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
+              <SettingsSvg />
             </button>
             <button
               type="button"
@@ -2937,12 +3170,12 @@ export function App() {
               onClick={() => void loadData(true)}
             >
               <svg
-                width="14"
-                height="14"
+                width="15"
+                height="15"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
-                strokeWidth="1.9"
+                strokeWidth="1.85"
                 className={refreshing ? "spin" : undefined}
                 aria-hidden="true"
               >
@@ -2990,9 +3223,71 @@ export function App() {
         )}
       </main>
 
+      <dialog
+        ref={actionDialog}
+        className="book-action-dialog"
+        aria-labelledby="book-action-title"
+        aria-describedby="book-action-description"
+        onCancel={(e) => {
+          if (changingBookRef.current || changingBook) {
+            e.preventDefault();
+            return;
+          }
+          setBookAction(null);
+        }}
+        onClose={() => {
+          if (!changingBookRef.current && !changingBook) {
+            setBookAction(null);
+          }
+        }}
+        onClick={(e) => {
+          if (e.target === e.currentTarget && !changingBookRef.current && !changingBook) {
+            setBookAction(null);
+          }
+        }}
+      >
+        {bookAction && (
+          <div className="book-action-card">
+            <h2 className="modal-title" id="book-action-title">
+              {bookAction.permanent ? "彻底删除" : "移出书架"}《{bookAction.book.title}》？
+            </h2>
+            <p className="modal-desc" id="book-action-description">
+              {bookAction.permanent
+                ? "将永久删除该书及其划线、语境、对话、整理笔记、思考主线、灵感和跨书关联，无法恢复。专题卡、圆桌记录、年度回顾和笔记文件会保留。"
+                : "移出只会隐藏书目，原有划线、对话和笔记均完整保留。可随时在右上角书库设置中恢复显示。"}
+            </p>
+            <div className="book-action-buttons">
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={changingBook}
+                onClick={() => setBookAction(null)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className={bookAction.permanent ? "btn-primary is-danger" : "btn-primary"}
+                disabled={changingBook}
+                onClick={() => void confirmBookAction()}
+              >
+                {changingBook
+                  ? "处理中..."
+                  : bookAction.permanent
+                    ? "确认彻底删除"
+                    : "移出书架"}
+              </button>
+            </div>
+          </div>
+        )}
+      </dialog>
+
       <FolderModal
         open={folderModalOpen}
         currentVaultDir={data?.vault_dir ?? ""}
+        currentNotesDir={data?.notes_dir ?? ""}
+        legacyDirs={data?.legacy_dirs ?? []}
+        directoryWarnings={data?.directory_warnings ?? []}
         sourceMode={data?.source_mode ?? "library"}
         demoMode={Boolean(data?.demo_mode)}
         saving={savingFolder}

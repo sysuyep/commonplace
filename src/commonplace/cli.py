@@ -14,7 +14,15 @@ from pathlib import Path
 import uvicorn
 
 from . import __version__
-from .config import get_app_paths, load_app_config, load_providers_config
+from .config import (
+    add_ignored_book,
+    get_app_paths,
+    load_app_config,
+    load_providers_config,
+    resolve_notes_dir,
+    restore_books,
+)
+from .context import align_book_evidence_with_ebook, attach_context_snippet
 from .demo import seed_demo_library
 from .exporters import (
     execute_enex_export,
@@ -25,7 +33,7 @@ from .exporters import (
     export_book_to_docx,
 )
 from .gallery import build_gallery_from_repo, build_gallery_from_vault, write_gallery_html
-from .ingestors import auto_parse_input, read_apple_books_sqlite, sync_book_payload
+from .ingestors import auto_parse_input, read_apple_books_sqlite, sync_book_payloads
 from .server import create_app
 from .sources import resolve_all_book_sources
 from .storage import Database, LibraryRepository
@@ -115,8 +123,147 @@ def cmd_import(args: argparse.Namespace) -> int:
             title_hint=args.title or "",
             author_hint=args.author or "",
         )
-    results = [asdict(sync_book_payload(repo, p)) for p in payloads]
-    print(json.dumps({"ok": True, "imported": results}, ensure_ascii=False, indent=2))
+    result = sync_book_payloads(repo, payloads)
+    result["imported"] = result.pop("results")
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_remove(args: argparse.Namespace) -> int:
+    paths = get_app_paths(args.home, demo=args.demo)
+    repo = LibraryRepository(Database(paths.db_file))
+    book_id = str(args.book_id or "").strip()
+    external_id = str(args.external_id or "").strip()
+    title = str(args.title or "").strip()
+    author = ""
+    if book_id:
+        book = repo.get_book(book_id)
+        if not book:
+            print(json.dumps({"ok": False, "error": f"未找到书籍：{book_id}"}, ensure_ascii=False), file=sys.stderr)
+            return 2
+        external_id = external_id or str(book.get("external_book_id") or "")
+        title = title or str(book.get("title_clean") or book.get("title") or "")
+        author = str(book.get("author") or "")
+    updated = add_ignored_book(
+        paths,
+        book_id=book_id,
+        external_id=external_id,
+        title=title,
+        author=author,
+        source_mode="demo" if args.demo else "library",
+    )
+    print(
+        json.dumps(
+            {
+                "ok": True,
+                "removed": {
+                    "book_id": book_id,
+                    "external_id": external_id,
+                    "title": title,
+                    "deleted_from_db": False,
+                },
+                "ignored_books": updated,
+                "available_actions": ["restore"],
+                "message": "已将该书移出可见列表并加入隐藏清单，原有数据库记录与笔记文件均保留。可使用 commonplace restore 随时恢复。",
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+    return 0
+
+
+def cmd_restore(args: argparse.Namespace) -> int:
+    paths = get_app_paths(args.home, demo=args.demo)
+    try:
+        result = restore_books(paths, book_id=args.book_id, external_id=args.external_id,
+                               title=args.title, restore_all=args.all)
+    except ValueError as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 2
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_align(args: argparse.Namespace) -> int:
+    paths = get_app_paths(args.home, demo=args.demo)
+    repo = LibraryRepository(Database(paths.db_file))
+    try:
+        result = align_book_evidence_with_ebook(
+            repo,
+            book_id=args.book_id,
+            ebook_path=Path(args.ebook),
+            cache_root=paths.book_cache_dir,
+            before=args.before,
+            after=args.after,
+            max_attach=args.max_attach,
+            confirmed=bool(args.confirmed),
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 2
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0 if result.get("ok") else 1
+
+
+def cmd_patch_context(args: argparse.Namespace) -> int:
+    paths = get_app_paths(args.home, demo=args.demo)
+    repo = LibraryRepository(Database(paths.db_file))
+    book = repo.get_book(args.book_id)
+    if not book:
+        print(json.dumps({"ok": False, "error": f"未找到书籍：{args.book_id}"}, ensure_ascii=False), file=sys.stderr)
+        return 2
+
+    if args.file:
+        snippet = Path(args.file).expanduser().resolve().read_text(encoding="utf-8-sig").strip()
+    else:
+        snippet = str(args.text or "").strip()
+    if not snippet:
+        print(json.dumps({"ok": False, "error": "补充语境内容不能为空。"}, ensure_ascii=False), file=sys.stderr)
+        return 2
+
+    evidence_id = str(args.evidence_id or "").strip() or None
+    if evidence_id and not any(ev["id"] == evidence_id for ev in (book.get("evidence") or [])):
+        print(json.dumps({"ok": False, "error": f"书籍中未找到指定划线：{evidence_id}"}, ensure_ascii=False), file=sys.stderr)
+        return 2
+
+    level = str(args.level or "L2_snippet")
+    source_label = str(args.source_label or "").strip()
+    if level == "L4_photo_voice":
+        block = repo.add_context_block(
+            book_id=args.book_id,
+            evidence_id=evidence_id,
+            context_level="L4_photo_voice",
+            source_label=source_label or "手工补录纸书语境",
+            content_text=snippet,
+        )
+    else:
+        block = attach_context_snippet(
+            repo,
+            book_id=args.book_id,
+            evidence_id=evidence_id,
+            snippet_text=snippet,
+            source_label=source_label or "用户阅读器局部补段",
+        )
+    updated_book = repo.get_book(args.book_id) or book
+    ev_item = (
+        next((ev for ev in (updated_book.get("evidence") or []) if ev["id"] == evidence_id), None)
+        if evidence_id
+        else None
+    )
+    print(
+        json.dumps(
+            {
+                "ok": True,
+                "book_id": args.book_id,
+                "context_block": block,
+                "evidence_item": ev_item,
+                "context_coverage": updated_book.get("context_coverage") or {},
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
     return 0
 
 
@@ -167,23 +314,52 @@ def cmd_export(args: argparse.Namespace) -> int:
     if not book:
         print(json.dumps({"ok": False, "error": f"未找到书籍：{args.book_id}"}, ensure_ascii=False), file=sys.stderr)
         return 2
-    cfg = load_app_config(paths).get("exporters") or {}
+    full_cfg = load_app_config(paths)
+    cfg = full_cfg.get("exporters") or {}
     out = Path(args.out).expanduser() if args.out else paths.exports_dir
     topics = repo.list_topic_cards()
     target = args.target.lower()
     if target == "obsidian":
+        resolution = resolve_notes_dir(
+            full_cfg,
+            vault_override=args.out.strip() if args.out else None,
+            fallback_dir=paths.exports_dir / "obsidian",
+        )
+        needed_ids = {
+            bid
+            for t in topics
+            if book["id"] in (t.get("source_book_ids") or [])
+            for bid in (t.get("source_book_ids") or [])
+        }
+        all_books = [
+            book if b["id"] == book["id"] else (repo.get_book(b["id"]) or b if b["id"] in needed_ids else b)
+            for b in repo.list_books()
+        ]
         res = execute_obsidian_export(
             book,
-            target_root=out,
-            folder_name=str(cfg.get("obsidian_folder") or "阅读"),
+            notes_dir=resolution.notes_dir,
+            canvas_folder=resolution.relative_folder,
             topics=topics,
-            all_books=repo.list_books(),
+            all_books=all_books,
             cross_links=repo.list_cross_links(),
         )
     elif target == "notion":
-        res = execute_notion_export(book, token=str(cfg.get("notion_token") or ""), database_id=str(cfg.get("notion_books_db_id") or ""))
+        res = execute_notion_export(
+            book,
+            token=str(cfg.get("notion_token") or ""),
+            database_id=str(cfg.get("notion_books_db_id") or ""),
+            repo=repo,
+            force_resend_uncertain=bool(getattr(args, "force_resend_uncertain", False)),
+        )
     elif target == "flomo":
-        res = execute_flomo_export(book, webhook_url=str(cfg.get("flomo_webhook_url") or ""), fallback_dir=out)
+        res = execute_flomo_export(
+            book,
+            webhook_url=str(cfg.get("flomo_webhook_url") or ""),
+            fallback_dir=out,
+            repo=repo,
+            skip_uncertain=bool(getattr(args, "skip_uncertain", False)),
+            resend_uncertain=bool(getattr(args, "resend_uncertain", False)),
+        )
     elif target == "evernote_enex":
         res = execute_enex_export(book, output_dir=out)
     elif target == "docx":
@@ -233,6 +409,40 @@ def build_parser() -> argparse.ArgumentParser:
     p_imp.add_argument("--apple-books", action="store_true", help="在 macOS 上只读导入 Apple Books 全部标注")
     p_imp.set_defaults(func=cmd_import)
 
+    remove = sub.add_parser("remove", help="可撤销隐藏指定书目（保留原数据库记录与笔记文件）")
+    rm_target = remove.add_mutually_exclusive_group(required=True)
+    rm_target.add_argument("--book-id", default="")
+    rm_target.add_argument("--external-id", default="")
+    rm_target.add_argument("--title", default="")
+    remove.set_defaults(func=cmd_remove)
+
+    restore = sub.add_parser("restore", help="恢复已隐藏的书目")
+    target = restore.add_mutually_exclusive_group(required=True)
+    target.add_argument("--book-id", default="")
+    target.add_argument("--external-id", default="")
+    target.add_argument("--title", default="")
+    target.add_argument("--all", action="store_true", help="恢复全部隐藏书目")
+    restore.set_defaults(func=cmd_restore)
+
+    p_align = sub.add_parser("align", help="使用本地自有电子书对齐全书划线并写入 L3 全文语境")
+    p_align.add_argument("book_id")
+    p_align.add_argument("--ebook", required=True, help="本地电子书文件路径（EPUB / PDF / 无加密 AZW3）")
+    p_align.add_argument("--before", type=int, default=2, help="每条划线前附带段落数")
+    p_align.add_argument("--after", type=int, default=3, help="每条划线后附带段落数")
+    p_align.add_argument("--max-attach", type=int, default=None, help="可选：限制写入语境的最多命中条数（默认全部写入）")
+    p_align.add_argument("--confirmed", action="store_true", help="对 55%%–85%% 部分匹配或版本差异显式确认写入")
+    p_align.set_defaults(func=cmd_align)
+
+    p_patch = sub.add_parser("patch-context", help="为单条划线或指定书籍补充局部/纸书上下文语境")
+    p_patch.add_argument("book_id")
+    p_patch.add_argument("--evidence-id", default="", help="可选：关联的具体划线 ID")
+    patch_src = p_patch.add_mutually_exclusive_group(required=True)
+    patch_src.add_argument("--text", default="", help="直接传入上下文文本")
+    patch_src.add_argument("--file", default="", help="从本地文本文件读取上下文")
+    p_patch.add_argument("--source-label", default="", help="语境来源说明")
+    p_patch.add_argument("--level", default="L2_snippet", choices=["L2_snippet", "L4_photo_voice"])
+    p_patch.set_defaults(func=cmd_patch_context)
+
     p_res = sub.add_parser("resolve", help="按 ISBN 与清洗书名生成书目跳转链接与公版/自有库定位结果")
     p_res.add_argument("book_id")
     p_res.add_argument("--offline", action="store_true")
@@ -253,6 +463,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_exp.add_argument("book_id")
     p_exp.add_argument("--target", required=True, choices=["obsidian", "notion", "flomo", "evernote_enex", "docx", "html_report"])
     p_exp.add_argument("--out", default="")
+    p_exp.add_argument("--skip-uncertain", action="store_true", help="flomo 续传时跳过上次超时且人工已确认送达的卡片")
+    p_exp.add_argument("--resend-uncertain", action="store_true", help="flomo 续传时重发上次超时且人工确认未送达的卡片")
+    p_exp.add_argument("--force-resend-uncertain", action="store_true", help="Notion 远端核对失败时强制重发不确定批次")
     p_exp.set_defaults(func=cmd_export)
 
     p_mcp = sub.add_parser("mcp", help="启动标准 stdio 模型上下文协议（MCP）服务")

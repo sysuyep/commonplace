@@ -8,6 +8,7 @@ import unicodedata
 from collections import Counter
 from typing import Any
 
+from ..config import get_ignored_books, is_book_ignored, paths_for_home
 from .db import Database
 
 CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
@@ -204,8 +205,13 @@ def search_cross_book_candidates(
     基于零依赖 TF-IDF 余弦相似度发现跨书候选关联。
     优先比较已提炼的 synthesis_threads；若某本书尚未整理主线，则以该书全部划线摘要参与比对。
     """
+    ignored = get_ignored_books(paths_for_home(db.db_path.parent))
     with db.transaction() as conn:
-        books = {row["id"]: dict(row) for row in conn.execute("SELECT * FROM books").fetchall()}
+        books = {
+            row["id"]: dict(row) for row in conn.execute("SELECT * FROM books")
+            if not is_book_ignored(ignored, book_id=row["id"], external_id=row["external_book_id"],
+                                   title=row["title"], title_clean=row["title_clean"])
+        }
         if len(books) < 2:
             return []
         threads = [dict(row) for row in conn.execute("SELECT * FROM synthesis_threads ORDER BY book_id, order_no").fetchall()]
