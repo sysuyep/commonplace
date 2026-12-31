@@ -195,7 +195,7 @@ TOOLS_SPEC: list[dict[str, Any]] = [
                 },
                 "threads": {
                     "type": "array",
-                    "description": "可选：省略时不改动现有全部思考主线与跨书关联；传入非空列表时原地更新/新增/移除主线",
+                    "description": "可选：未设置 clear_threads=true 时省略不改动现有全部思考主线与跨书关联；传入非空列表时原地更新、新增或移除主线",
                     "items": {
                         "type": "object",
                         "properties": {
@@ -212,7 +212,7 @@ TOOLS_SPEC: list[dict[str, Any]] = [
                 "clear_threads": {
                     "type": "boolean",
                     "default": False,
-                    "description": "仅当明确需要清空全部已有思考主线时设为 true；默认 false 防止空列表静默清空",
+                    "description": "仅当明确需要清空全部已有思考主线时设为 true（可省略 threads 或传入空列表）；默认 false 防止空列表静默清空",
                 },
                 "remove_thread_ids": {
                     "type": "array",

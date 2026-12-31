@@ -195,6 +195,50 @@ def _reconcile_remote_batches(
     return confirmed
 
 
+def _find_existing_pages_by_title(
+    database_id: str,
+    *,
+    title_property: str,
+    title_text: str,
+    headers: dict[str, str],
+    timeout: float = 20.0,
+) -> tuple[list[tuple[str, str]], bool]:
+    """在建页请求超时结果未知时，按标题检索数据库候选页面列表（按创建时间降序并过滤已归档页）。"""
+    try:
+        resp = http_request_json(
+            "POST",
+            f"{NOTION_API_BASE}/databases/{database_id}/query",
+            headers=headers,
+            payload={
+                "filter": {"property": title_property, "title": {"equals": title_text}},
+                "sorts": [{"timestamp": "created_time", "direction": "descending"}],
+                "page_size": 10,
+            },
+            timeout=timeout,
+        )
+        if resp.status_code != 200:
+            return [], False
+        data = resp.json()
+        results = data.get("results") if isinstance(data, dict) else None
+        if not isinstance(results, list):
+            return [], False
+        raw_items = [
+            item
+            for item in results
+            if isinstance(item, dict) and not item.get("archived") and not item.get("in_trash")
+        ]
+        if any(item.get("created_time") for item in raw_items):
+            raw_items.sort(key=lambda item: str(item.get("created_time") or ""), reverse=True)
+        pages = [
+            (str(item.get("id") or "").strip(), str(item.get("url") or "").strip())
+            for item in raw_items
+            if str(item.get("id") or "").strip()
+        ]
+        return pages, True
+    except Exception:
+        return [], False
+
+
 def _find_existing_page_by_title(
     database_id: str,
     *,
@@ -203,28 +247,17 @@ def _find_existing_page_by_title(
     headers: dict[str, str],
     timeout: float = 20.0,
 ) -> tuple[str, str, bool]:
-    """在建页请求超时结果未知时，先按标题检索数据库是否已落盘，避免重复新建页面。"""
-    try:
-        resp = http_request_json(
-            "POST",
-            f"{NOTION_API_BASE}/databases/{database_id}/query",
-            headers=headers,
-            payload={
-                "filter": {"property": title_property, "title": {"equals": title_text}},
-                "page_size": 5,
-            },
-            timeout=timeout,
-        )
-        if resp.status_code != 200:
-            return "", "", False
-        data = resp.json()
-        results = data.get("results") if isinstance(data, dict) else None
-        if isinstance(results, list) and results:
-            first = results[0]
-            return str(first.get("id") or ""), str(first.get("url") or ""), True
-        return "", "", True
-    except Exception:
-        return "", "", False
+    """兼容旧调用方：返回首个未归档同名候选页面。"""
+    pages, query_ok = _find_existing_pages_by_title(
+        database_id,
+        title_property=title_property,
+        title_text=title_text,
+        headers=headers,
+        timeout=timeout,
+    )
+    if pages:
+        return pages[0][0], pages[0][1], True
+    return "", "", query_ok
 
 
 def _build_chapter_toggle_blocks(book: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
@@ -467,9 +500,10 @@ def execute_notion_export(
     page_url = str(ckpt.get("page_url") or "")
     batch_records: list[dict[str, Any]] = list(ckpt["batches"])
 
-    # 1. 若建页请求（第 0 批）上次超时且无 page_id，先查询目标数据库确认页面是否已生成
+    reconciled_in_step1 = False
+    # 1. 若建页请求（第 0 批）上次超时且无 page_id，先查询同名候选页并逐一核对第 0 批块指纹
     if not page_id and batch_records and batch_records[0]["status"] == "uncertain":
-        found_id, found_url, query_ok = _find_existing_page_by_title(
+        candidates, query_ok = _find_existing_pages_by_title(
             clean_db_id,
             title_property=resolved_title_prop,
             title_text=str(book["title"]),
@@ -488,16 +522,55 @@ def execute_notion_export(
                     "title_property": resolved_title_prop,
                 },
             )
-        if found_id:
-            page_id = found_id
-            page_url = found_url
-            ckpt["page_id"] = page_id
-            ckpt["page_url"] = page_url
-            batch_records[0]["status"] = "confirmed"
-            _persist()
+        if query_ok and candidates:
+            candidate_ids = [cid for cid, _ in candidates]
+            for cand_id, cand_url in candidates:
+                remote_blocks, fetch_ok = _fetch_remote_page_children(cand_id, headers=headers)
+                if not fetch_ok:
+                    if not force_resend_uncertain:
+                        return ExportResult(
+                            ok=False,
+                            target="notion",
+                            message="上次新建 Notion 页面超时，检索到同名候选页但无法读取子块核对内容；为避免污染无关页面已暂停，请人工核对后再决定是否强制重发。",
+                            warnings=warnings,
+                            details={
+                                "needs_manual_check": True,
+                                "uncertain_batches": [0],
+                                "candidate_page_ids": candidate_ids,
+                                "total_batches": len(batches),
+                                "title_property": resolved_title_prop,
+                            },
+                        )
+                    continue
+                remote_confirmed = _reconcile_remote_batches(remote_blocks, batches)
+                if bool(batches[0]) and 0 in remote_confirmed:
+                    page_id = cand_id
+                    page_url = cand_url
+                    ckpt["page_id"] = page_id
+                    ckpt["page_url"] = page_url
+                    for idx in remote_confirmed:
+                        batch_records[idx]["status"] = "confirmed"
+                        batch_records[idx]["error"] = ""
+                    _persist()
+                    reconciled_in_step1 = True
+                    break
+            if not page_id and not force_resend_uncertain:
+                return ExportResult(
+                    ok=False,
+                    target="notion",
+                    message="目标数据库存在同名页面但内容与本次导出第 0 批不一致，已停止追加以防覆盖或污染；确认未重复建页后可传入 force_resend_uncertain=True 重新新建页面。",
+                    warnings=warnings,
+                    details={
+                        "needs_manual_check": True,
+                        "uncertain_batches": [0],
+                        "candidate_page_ids": candidate_ids,
+                        "total_batches": len(batches),
+                        "title_property": resolved_title_prop,
+                    },
+                )
 
     # 2. 若已有 page_id 且处于续传状态，先核对远端页面现有内容块，识别已到达但未收到回执的批次
-    if page_id and resumed:
+    if page_id and resumed and not reconciled_in_step1:
         has_uncertain = any(rec["status"] == "uncertain" for rec in batch_records)
         remote_blocks, fetch_ok = _fetch_remote_page_children(page_id, headers=headers)
         if fetch_ok:
