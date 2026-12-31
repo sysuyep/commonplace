@@ -19,6 +19,111 @@ _GENERIC_CHAPTER_UID_RE = re.compile(
     r"^(?:auto|ch|wrtxt_ch|dedao_ch|khtml_ch|ab_ch|uni_ch)_\d+$",
     re.IGNORECASE,
 )
+_LEGACY_BARE_HASH_RE = re.compile(r"^[0-9a-f]{16}$")
+_LEGACY_UID_PREFIXES: tuple[tuple[str, str], ...] = (
+    ("kclip_note:", "kclip_note"),
+    ("kclip:", "kclip"),
+    ("khtml:", "khtml"),
+    ("kcsv:", "kcsv"),
+    ("wrtxt:", "wrtxt"),
+    ("dedao:", "dedao"),
+    ("abtxt:", "abtxt"),
+    ("ab:", "ab"),
+    ("rw:", "rw"),
+    ("uni:", "uni"),
+)
+_DEFAULT_PLACEHOLDER_CHAPTERS = {
+    "",
+    "未分章节",
+    "kindle 剪贴集",
+    "kindle 笔记",
+    "apple books 摘录",
+    "readwise 摘录",
+    "摘录正文",
+    "全书点评",
+}
+_PLATFORM_UID_FAMILIES: dict[str, set[str]] = {
+    "kindle_clippings": {"kclip", "kclip_note"},
+    "kindle_html": {"khtml"},
+    "kindle_csv": {"kcsv"},
+    "weread_text": {"wrtxt"},
+    "weread_api": {"weread_api"},
+    "dedao": {"dedao"},
+    "apple_books": {"ab", "abtxt"},
+    "readwise_csv": {"rw"},
+    "universal": {"uni"},
+}
+_BARE_HASH_COMPATIBLE_FAMILIES = {"wrtxt", "dedao", "uni"}
+
+
+def _canonical_evidence_platform(raw: Any) -> str:
+    plat = str(raw or "").strip().lower()
+    if plat in {"readwise", "readwise_csv"}:
+        return "readwise_csv"
+    if plat in {"weread", "weread_text"}:
+        return "weread_text"
+    return plat
+
+
+def _normalize_evidence_text(raw: Any) -> str:
+    text = unicodedata.normalize("NFKC", str(raw or "")).strip()
+    return re.sub(r"\s+", " ", text)
+
+
+def _evidence_uid_family(source_uid: str, platform: str = "") -> tuple[str, bool]:
+    """返回 (来源前缀家族, 是否为旧版自动哈希编号)。"""
+    uid = str(source_uid or "").strip()
+    for prefix, family in _LEGACY_UID_PREFIXES:
+        if uid.startswith(prefix):
+            return family, True
+    if uid.startswith(("highlight:", "thought:")):
+        return "weread_api", False
+    if uid.startswith("crowd:"):
+        return "crowd", False
+    if _LEGACY_BARE_HASH_RE.fullmatch(uid):
+        return "legacy_bare_hash", True
+    canon_plat = _canonical_evidence_platform(platform)
+    if canon_plat == "readwise_csv":
+        return "rw", False
+    if canon_plat == "dedao":
+        return "dedao", False
+    if canon_plat == "apple_books":
+        return "ab", False
+    return "", False
+
+
+def _evidence_sources_compatible(
+    item: dict[str, Any],
+    prev: dict[str, Any],
+    *,
+    batch_platform: str | None = None,
+) -> bool:
+    """校验新旧记录是否属于同一来源家族，避免跨平台误认领。"""
+    in_kind = str(item.get("kind") or "highlight")
+    prev_kind = str(prev.get("kind") or "highlight")
+    if (in_kind == "crowd_highlight") != (prev_kind == "crowd_highlight"):
+        return False
+
+    in_extra = item.get("extra") if isinstance(item.get("extra"), dict) else {}
+    prev_extra = _json_loads(prev.get("extra_json"), {})
+    in_plat = _canonical_evidence_platform(in_extra.get("source_platform") or batch_platform)
+    prev_plat = _canonical_evidence_platform(prev_extra.get("source_platform"))
+    if in_plat and prev_plat and in_plat != prev_plat:
+        return False
+
+    in_uid = str(item.get("source_uid") or "").strip()
+    prev_uid = str(prev.get("source_uid") or "").strip()
+    in_fam, _ = _evidence_uid_family(in_uid, in_plat)
+    prev_fam, prev_is_hash = _evidence_uid_family(prev_uid, prev_plat)
+    if not in_fam or in_fam in {"weread_api", "crowd"}:
+        return False
+    if not prev_is_hash:
+        return False
+    if prev_fam == in_fam:
+        return True
+    if prev_fam == "legacy_bare_hash" and in_fam in _BARE_HASH_COMPATIBLE_FAMILIES:
+        return True
+    return False
 
 
 def normalize_author(raw: Any) -> str:
@@ -836,21 +941,184 @@ class LibraryRepository:
         changed_chapters: set[str] = set()
 
         with self.db.transaction() as conn:
-            existing_rows = conn.execute(
-                "SELECT id, source_uid, fingerprint, chapter_title, kind, is_deleted, extra_json FROM evidence_items WHERE book_id = ?",
-                (book_id,),
-            ).fetchall()
-            existing_by_uid = {row["source_uid"]: dict(row) for row in existing_rows}
-            seen_uids: set[str] = set()
+            existing_rows = [
+                dict(row)
+                for row in conn.execute(
+                    """
+                    SELECT id, source_uid, fingerprint, chapter_title, kind,
+                           quote_text, thought_text, location, is_deleted, extra_json
+                    FROM evidence_items
+                    WHERE book_id = ?
+                    ORDER BY rowid ASC
+                    """,
+                    (book_id,),
+                ).fetchall()
+            ]
+            existing_by_uid: dict[str, dict[str, Any]] = {row["source_uid"]: row for row in existing_rows}
+            incoming_uids = {str(item["source_uid"]) for item in items}
 
-            for item in items:
+            matched_prev: list[dict[str, Any] | None] = [None] * len(items)
+            migrated_flags: list[bool] = [False] * len(items)
+            claimed_ids: set[str] = set()
+
+            # 第一轮：按新 source_uid 精确匹配活跃记录
+            for idx, item in enumerate(items):
+                uid = str(item["source_uid"])
+                cand = existing_by_uid.get(uid)
+                if cand is not None and not cand["is_deleted"] and cand["id"] not in claimed_ids:
+                    matched_prev[idx] = cand
+                    claimed_ids.add(cand["id"])
+
+            # 第二轮：按同源两级 FIFO 队列一对一认领旧版未命中活跃记录并原地迁移 source_uid
+            legacy_pool = [
+                row
+                for row in existing_rows
+                if not row["is_deleted"]
+                and row["id"] not in claimed_ids
+                and row["source_uid"] not in incoming_uids
+                and not (kind_filter == "personal" and row["kind"] == "crowd_highlight")
+                and not (kind_filter == "crowd" and row["kind"] != "crowd_highlight")
+            ]
+
+            legacy_meta: dict[str, tuple[str, str, str, str, bool]] = {}
+            for row in legacy_pool:
+                ch_key = _normalize_key_text(row.get("chapter_title"))
+                legacy_meta[row["id"]] = (
+                    ch_key,
+                    _normalize_evidence_text(row.get("location")),
+                    _normalize_evidence_text(row.get("quote_text")),
+                    _normalize_evidence_text(row.get("thought_text")),
+                    ch_key in _DEFAULT_PLACEHOLDER_CHAPTERS,
+                )
+
+            def _claim_from_pool(item: dict[str, Any], predicate: Any) -> dict[str, Any] | None:
+                for row in legacy_pool:
+                    if row["id"] in claimed_ids:
+                        continue
+                    if not _evidence_sources_compatible(item, row, batch_platform=source_platform):
+                        continue
+                    if predicate(row):
+                        claimed_ids.add(row["id"])
+                        return row
+                return None
+
+            # 一级匹配（精确指纹一致）
+            for idx, item in enumerate(items):
+                if matched_prev[idx] is not None:
+                    continue
+                in_fp = item["fingerprint"]
+                hit = _claim_from_pool(item, lambda r, fp=in_fp: r["fingerprint"] == fp)
+                if hit is not None:
+                    matched_prev[idx] = hit
+                    migrated_flags[idx] = True
+
+            # 一级补充（归一化完整四元组一致）
+            for idx, item in enumerate(items):
+                if matched_prev[idx] is not None:
+                    continue
+                in_tuple = (
+                    _normalize_key_text(item.get("chapter_title")),
+                    _normalize_evidence_text(item.get("location")),
+                    _normalize_evidence_text(item.get("quote_text")),
+                    _normalize_evidence_text(item.get("thought_text")),
+                )
+                hit = _claim_from_pool(item, lambda r, t=in_tuple: legacy_meta[r["id"]][:4] == t)
+                if hit is not None:
+                    matched_prev[idx] = hit
+                    migrated_flags[idx] = True
+
+            # 二级优先（同真实章节 + 归一化位置与正文/批注）
+            for idx, item in enumerate(items):
+                if matched_prev[idx] is not None:
+                    continue
+                in_ch = _normalize_key_text(item.get("chapter_title"))
+                if in_ch in _DEFAULT_PLACEHOLDER_CHAPTERS:
+                    continue
+                in_loc = _normalize_evidence_text(item.get("location"))
+                in_quote = _normalize_evidence_text(item.get("quote_text"))
+                in_thought = _normalize_evidence_text(item.get("thought_text"))
+                if in_quote:
+                    hit = _claim_from_pool(
+                        item,
+                        lambda r, c=in_ch, loc=in_loc, q=in_quote: (
+                            legacy_meta[r["id"]][0] == c
+                            and legacy_meta[r["id"]][1] == loc
+                            and legacy_meta[r["id"]][2] == q
+                        ),
+                    )
+                else:
+                    hit = _claim_from_pool(
+                        item,
+                        lambda r, c=in_ch, loc=in_loc, th=in_thought: (
+                            legacy_meta[r["id"]][0] == c
+                            and legacy_meta[r["id"]][1] == loc
+                            and legacy_meta[r["id"]][2] == ""
+                            and legacy_meta[r["id"]][3] == th
+                        ),
+                    )
+                if hit is not None:
+                    matched_prev[idx] = hit
+                    migrated_flags[idx] = True
+
+            # 二级退化（兼容默认占位章节名与批注修订；新旧均为不同真实章节时拒绝错配）
+            for idx, item in enumerate(items):
+                if matched_prev[idx] is not None:
+                    continue
+                in_ch = _normalize_key_text(item.get("chapter_title"))
+                in_placeholder = in_ch in _DEFAULT_PLACEHOLDER_CHAPTERS
+                in_loc = _normalize_evidence_text(item.get("location"))
+                in_quote = _normalize_evidence_text(item.get("quote_text"))
+                in_thought = _normalize_evidence_text(item.get("thought_text"))
+
+                def _ch_ok(row_ch: str, row_placeholder: bool, c: str = in_ch, p: bool = in_placeholder) -> bool:
+                    return c == row_ch or p or row_placeholder
+
+                if in_quote:
+                    hit = _claim_from_pool(
+                        item,
+                        lambda r, loc=in_loc, q=in_quote: (
+                            legacy_meta[r["id"]][1] == loc
+                            and legacy_meta[r["id"]][2] == q
+                            and _ch_ok(legacy_meta[r["id"]][0], legacy_meta[r["id"]][4])
+                        ),
+                    )
+                else:
+                    hit = _claim_from_pool(
+                        item,
+                        lambda r, loc=in_loc, th=in_thought: (
+                            legacy_meta[r["id"]][1] == loc
+                            and legacy_meta[r["id"]][2] == ""
+                            and legacy_meta[r["id"]][3] == th
+                            and _ch_ok(legacy_meta[r["id"]][0], legacy_meta[r["id"]][4])
+                        ),
+                    )
+                if hit is not None:
+                    matched_prev[idx] = hit
+                    migrated_flags[idx] = True
+
+            # 第三轮：仍未命中的项若精确命中已软删行，则恢复该历史行
+            for idx, item in enumerate(items):
+                if matched_prev[idx] is not None:
+                    continue
+                uid = str(item["source_uid"])
+                cand = existing_by_uid.get(uid)
+                if cand is not None and cand["is_deleted"] and cand["id"] not in claimed_ids:
+                    matched_prev[idx] = cand
+                    claimed_ids.add(cand["id"])
+
+            seen_uids: set[str] = set()
+            for idx, item in enumerate(items):
                 source_uid = str(item["source_uid"])
                 seen_uids.add(source_uid)
-                prev = existing_by_uid.get(source_uid)
+                prev = matched_prev[idx]
+                is_migrated = migrated_flags[idx]
                 tokens = cjk_tokenize(
                     f"{item.get('chapter_title', '')} {item.get('quote_text', '')} {item.get('thought_text', '')}"
                 )
                 extra_json = json.dumps(item.get("extra") or {}, ensure_ascii=False)
+                if prev is None and source_uid in existing_by_uid:
+                    prev = existing_by_uid[source_uid]
+
                 if prev is None:
                     ev_id = item.get("id") or new_id("ev")
                     conn.execute(
@@ -882,8 +1150,97 @@ class LibraryRepository:
                         (ev_id, book_id, tokens),
                     )
                     added_ids.append(ev_id)
+                    existing_by_uid[source_uid] = {
+                        "id": ev_id,
+                        "source_uid": source_uid,
+                        "fingerprint": item["fingerprint"],
+                        "chapter_title": item.get("chapter_title", ""),
+                        "kind": item.get("kind", "highlight"),
+                        "quote_text": item.get("quote_text", ""),
+                        "thought_text": item.get("thought_text", ""),
+                        "location": item.get("location", ""),
+                        "is_deleted": 0,
+                        "extra_json": extra_json,
+                    }
+                    claimed_ids.add(ev_id)
                     if item.get("chapter_title"):
                         changed_chapters.add(str(item["chapter_title"]))
+                elif is_migrated:
+                    ev_id = prev["id"]
+                    old_uid = str(prev["source_uid"])
+                    content_changed = prev["fingerprint"] != item["fingerprint"] or bool(prev["is_deleted"])
+                    occupant = existing_by_uid.get(source_uid)
+                    can_upgrade_uid = True
+                    if occupant is not None and occupant["id"] != ev_id:
+                        if occupant["is_deleted"]:
+                            retired_uid = f"{source_uid}__deleted_{occupant['id']}"
+                            suffix = 1
+                            while retired_uid in existing_by_uid:
+                                suffix += 1
+                                retired_uid = f"{source_uid}__deleted_{occupant['id']}_{suffix}"
+                            conn.execute(
+                                "UPDATE evidence_items SET source_uid = ? WHERE id = ?",
+                                (retired_uid, occupant["id"]),
+                            )
+                            existing_by_uid.pop(source_uid, None)
+                            occupant["source_uid"] = retired_uid
+                            existing_by_uid[retired_uid] = occupant
+                        else:
+                            can_upgrade_uid = False
+
+                    target_uid = source_uid if can_upgrade_uid else old_uid
+                    if content_changed:
+                        conn.execute(
+                            """
+                            UPDATE evidence_items SET
+                                source_uid = ?, chapter_id = ?, chapter_title = ?, kind = ?,
+                                quote_text = ?, thought_text = ?, location = ?,
+                                fingerprint = ?, is_deleted = 0, ambiguity_score = ?, extra_json = ?
+                            WHERE id = ?
+                            """,
+                            (
+                                target_uid,
+                                item.get("chapter_id"),
+                                item.get("chapter_title", ""),
+                                item.get("kind", "highlight"),
+                                item.get("quote_text", ""),
+                                item.get("thought_text", ""),
+                                item.get("location", ""),
+                                item["fingerprint"],
+                                float(item.get("ambiguity_score", 0.0)),
+                                extra_json,
+                                ev_id,
+                            ),
+                        )
+                        conn.execute("DELETE FROM evidence_fts WHERE evidence_id = ?", (ev_id,))
+                        conn.execute(
+                            "INSERT INTO evidence_fts (evidence_id, book_id, tokens) VALUES (?, ?, ?)",
+                            (ev_id, book_id, tokens),
+                        )
+                        modified_ids.append(ev_id)
+                        if item.get("chapter_title"):
+                            changed_chapters.add(str(item["chapter_title"]))
+                    else:
+                        conn.execute(
+                            """
+                            UPDATE evidence_items SET
+                                source_uid = ?, chapter_id = ?, extra_json = ?
+                            WHERE id = ?
+                            """,
+                            (
+                                target_uid,
+                                item.get("chapter_id"),
+                                extra_json,
+                                ev_id,
+                            ),
+                        )
+                    if target_uid != old_uid:
+                        existing_by_uid.pop(old_uid, None)
+                    prev["source_uid"] = target_uid
+                    prev["fingerprint"] = item["fingerprint"]
+                    prev["is_deleted"] = 0
+                    prev["extra_json"] = extra_json
+                    existing_by_uid[target_uid] = prev
                 elif prev["fingerprint"] != item["fingerprint"] or prev["is_deleted"]:
                     ev_id = prev["id"]
                     conn.execute(
@@ -912,23 +1269,32 @@ class LibraryRepository:
                         "INSERT INTO evidence_fts (evidence_id, book_id, tokens) VALUES (?, ?, ?)",
                         (ev_id, book_id, tokens),
                     )
+                    prev["fingerprint"] = item["fingerprint"]
+                    prev["is_deleted"] = 0
+                    prev["extra_json"] = extra_json
                     modified_ids.append(ev_id)
                     if item.get("chapter_title"):
                         changed_chapters.add(str(item["chapter_title"]))
 
             if mark_missing_deleted:
-                for uid, prev in existing_by_uid.items():
-                    if uid in seen_uids or prev["is_deleted"]:
+                in_plat = _canonical_evidence_platform(source_platform)
+                allowed_fams = _PLATFORM_UID_FAMILIES.get(in_plat)
+                for prev in existing_rows:
+                    if prev["id"] in claimed_ids or prev["source_uid"] in seen_uids or prev["is_deleted"]:
                         continue
                     if kind_filter == "personal" and prev["kind"] == "crowd_highlight":
                         continue
                     if kind_filter == "crowd" and prev["kind"] != "crowd_highlight":
                         continue
-                    if source_platform:
+                    if in_plat:
                         prev_extra = _json_loads(prev.get("extra_json"), {})
-                        prev_plat = str(prev_extra.get("source_platform") or "").strip()
-                        if prev_plat and prev_plat != source_platform:
+                        prev_plat = _canonical_evidence_platform(prev_extra.get("source_platform"))
+                        if prev_plat and prev_plat != in_plat:
                             continue
+                        if not prev_plat and allowed_fams:
+                            prev_fam, _ = _evidence_uid_family(str(prev.get("source_uid") or ""), "")
+                            if prev_fam and prev_fam != "legacy_bare_hash" and prev_fam not in allowed_fams:
+                                continue
                     conn.execute("UPDATE evidence_items SET is_deleted = 1 WHERE id = ?", (prev["id"],))
                     conn.execute("DELETE FROM evidence_fts WHERE evidence_id = ?", (prev["id"],))
                     deleted_ids.append(prev["id"])
@@ -1178,9 +1544,10 @@ class LibraryRepository:
     ) -> list[dict[str, Any]]:
         """
         原地同步单书思考主线（UPDATE 已有主线、INSERT 新增主线、仅 DELETE 明确移除的主线）：
-        - threads is None：保留现有全部主线与跨书关联，仅更新传入的书籍摘要/研究/主题字段。
+        - threads is None 且 clear_threads=False：保留现有全部主线与跨书关联，仅更新传入的书籍摘要、研究与主题字段。
         - threads == [] 且 clear_threads=False：禁止静默清空，保留现有全部主线与关联。
-        - threads 非空或 clear_threads=True：按显式 id -> 归一化标题 -> 证据集合重叠度匹配原主线并原地更新。
+        - clear_threads=True 且 threads 为 None 或 []：显式清空现有全部主线并安全解除跨书关联。
+        - threads 非空：按显式 id -> 归一化标题 -> 证据集合重叠度匹配原主线并原地更新，同时移除不在新列表中的旧主线。
         """
         now = utc_now_iso()
         saved: list[dict[str, Any]] = []
@@ -1192,7 +1559,7 @@ class LibraryRepository:
                     (book_id,),
                 ).fetchall()
             ]
-            skip_thread_mutation = threads is None or (len(threads) == 0 and not clear_threads)
+            skip_thread_mutation = (not clear_threads) and (threads is None or len(threads) == 0)
 
             if skip_thread_mutation:
                 saved = existing_rows
